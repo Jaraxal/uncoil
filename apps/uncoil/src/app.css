@@ -32,6 +32,7 @@
 	--color-ok: #1f8f3f;
 	--color-warn: #b45309;
 	--color-select: #1f1d1a;
+	--color-changed: #1f1d1a;
 }
 
 :root {
@@ -82,6 +83,7 @@
 		--color-ok: #58b06c;
 		--color-warn: #e3b341;
 		--color-select: #eeeae4;
+		--color-changed: #eeeae4;
 		--cap: #2c2926;
 		--cap-edge: rgb(0 0 0 / 0.35);
 		--cap-skirt: #211f1c;
@@ -108,6 +110,9 @@
 	--plate: #090808;
 	/* the mat's cloth, a step lighter than the devices sitting on it */
 	--cloth: #1d1c1a;
+	/* two-tone selection outline so chosen devices stay legible on dark finishes */
+	--desk-select-outer: #eeeae4;
+	--desk-select-inner: #161514;
 }
 
 @layer base {

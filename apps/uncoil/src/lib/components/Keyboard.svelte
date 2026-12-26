@@ -31,6 +31,8 @@
 		sub?: string;
 		/** Gel tab across the top of the cap: what kind of change this key carries. */
 		gel?: Gel;
+		/** Neutral marker showing this key was changed by the user, decoupled from its category gel. */
+		changed?: boolean;
 		/** Can't be selected (not remappable). */
 		fixed?: boolean;
 		/** Accessible description. */

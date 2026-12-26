@@ -199,6 +199,22 @@ impl Journal {
         })
     }
 
+    /// All key ids with a recorded original in the journal for `(device, profile, layer)`.
+    fn keymap_originals(&self, device: &str, profile: u8, layer: Layer) -> HashSet<u8> {
+        let mut out = HashSet::new();
+        let Some(path) = self.path.as_ref() else { return out };
+        let Ok(f) = std::fs::File::open(path) else { return out };
+        for l in std::io::BufReader::new(f).lines().map_while(|l| l.ok()) {
+            let Ok(e) = serde_json::from_str::<JournalEntry>(&l) else { continue };
+            if e.device == device && e.cmd == "keymap" && e.profile == Some(profile) && e.layer == Some(layer) {
+                if let Some(k) = e.key {
+                    out.insert(k);
+                }
+            }
+        }
+        out
+    }
+
     /// Reconstruct restorable original raw `(release_raw, press_raw)` pairs for `(device, profile)`,
     /// pairing each `Pending` entry with its terminal record (`Done` / `Failed`) and flagging keys
     /// touched by orphaned `Pending` entries whose origin cannot be proven safely as `ambiguous`.
@@ -337,15 +353,24 @@ pub fn run(
     match cmd {
         Command::KeymapGet(a) => {
             let at = key_of(def, &a.key, a.layer, a.profile)?;
-            Ok(Outcome::value(ipc::raw(&read_key(t, tid, at)?)))
+            let has_original = journal.original(&def.id, a.profile, at.key.id, a.layer).is_some();
+            Ok(Outcome::value(ipc::raw(&read_key_meta(t, tid, at, has_original)?)))
         }
         Command::KeymapDump(a) => {
             let km = keymap_of(def)?;
             check_layer(km, a.layer)?;
+            let originals = journal.keymap_originals(&def.id, a.profile, a.layer);
             let rows: Vec<KeyMapping> = km
                 .keys
                 .iter()
-                .map(|key| read_key(t, tid, KeyAt { km, key, profile: a.profile, layer: a.layer }))
+                .map(|key| {
+                    read_key_meta(
+                        t,
+                        tid,
+                        KeyAt { km, key, profile: a.profile, layer: a.layer },
+                        originals.contains(&key.id),
+                    )
+                })
                 .collect::<Result<_>>()?;
             Ok(Outcome::value(ipc::raw(&rows)))
         }
@@ -367,7 +392,10 @@ pub fn run(
             let max = profile::parse_byte(&query_read(t, &profile::get_max(tid))?);
             let count = profile::parse_byte(&query_read(t, &profile::get_count(tid))?);
             let ids = profile::parse_ids(&query_read(t, &profile::get_ids(tid))?);
-            let active = query_read(t, &profile::get_active(tid)).ok().map(|r| profile::parse_byte(&r));
+            let active = query_read(t, &profile::get_active(tid))
+                .ok()
+                .and_then(|r| profile::parse_byte_checked(&r))
+                .filter(|a| ids.is_empty() || ids.contains(a));
             Ok(Outcome::value(ipc::raw(&ProfileInfo { max, count, ids, active })))
         }
         Command::DialGet(a) => {
@@ -1339,6 +1367,11 @@ fn read_key(t: &mut dyn Transport, tid: u8, at: KeyAt) -> Result<KeyMapping> {
     Ok(KeyMapping::new(at.profile, at.key.id, at.key.name.clone(), at.layer, f))
 }
 
+fn read_key_meta(t: &mut dyn Transport, tid: u8, at: KeyAt, has_original: bool) -> Result<KeyMapping> {
+    let default_function = if at.layer == Layer::Normal { at.key.default_function() } else { None };
+    Ok(read_key(t, tid, at)?.with_meta(default_function, has_original))
+}
+
 fn write_key(
     t: &mut dyn Transport,
     tid: u8,
@@ -1349,7 +1382,10 @@ fn write_key(
     cmd: &str,
 ) -> Result<Outcome> {
     let report = at.km.set_report(tid, at.profile, at.key.id, at.layer, f)?;
-    let read = |t: &mut dyn Transport| -> Result<KeyMapping> { read_key(t, tid, at) };
+    let read = |t: &mut dyn Transport| -> Result<KeyMapping> {
+        let has_original = journal.original(&def.id, at.profile, at.key.id, at.layer).is_some();
+        read_key_meta(t, tid, at, has_original)
+    };
     let mut entry = JournalEntry::new(def, "keymap");
     (entry.profile, entry.key, entry.layer) = (Some(at.profile), Some(at.key.id), Some(at.layer));
     let tag = format!(" ({cmd})");
@@ -2362,5 +2398,51 @@ mod tests {
         .unwrap();
         assert!(r.verified);
         assert_eq!(r.after[0].threshold, ActuationThreshold { release_raw: 42588, press_raw: 44226 });
+    }
+
+    #[test]
+    fn keymap_meta_reports_default_function_and_journal_original() {
+        let def = kb();
+        let mut dev = FakeDevice::keyboard();
+        let (j, path) = journal();
+        let mut checks = Checks::new(&def);
+        let before: KeyMapping = from_raw(
+            run(&mut dev, &def, 0x1F, &cmd("keymap.get", json!({"key": "P", "layer": "normal"})), &j, &mut checks)
+                .unwrap()
+                .result,
+        )
+        .unwrap();
+        assert_eq!(before.default_function.as_ref().map(|f| f.to_string()).as_deref(), Some("key P"));
+        assert!(!before.has_original);
+        let written: WriteResult<KeyMapping> = from_raw(
+            run(
+                &mut dev,
+                &def,
+                0x1F,
+                &cmd("keymap.set", json!({"key": "P", "layer": "normal", "function": "key ESC", "write": true})),
+                &j,
+                &mut checks,
+            )
+            .unwrap()
+            .result,
+        )
+        .unwrap();
+        assert!(written.after.has_original);
+        assert_eq!(written.after.default_function.as_ref().map(|f| f.to_string()).as_deref(), Some("key P"));
+        let dump: Vec<KeyMapping> = from_raw(
+            run(&mut dev, &def, 0x1F, &cmd("keymap.dump", json!({"layer": "normal"})), &j, &mut checks).unwrap().result,
+        )
+        .unwrap();
+        let p = dump.iter().find(|k| k.name == "P").unwrap();
+        assert!(p.has_original);
+        assert_eq!(p.default_function.as_ref().map(|f| f.to_string()).as_deref(), Some("key P"));
+        let fn_dump: Vec<KeyMapping> = from_raw(
+            run(&mut dev, &def, 0x1F, &cmd("keymap.dump", json!({"layer": "fn"})), &j, &mut checks).unwrap().result,
+        )
+        .unwrap();
+        let fn_p = fn_dump.iter().find(|k| k.name == "P").unwrap();
+        assert!(fn_p.default_function.is_none());
+        assert!(!fn_p.has_original);
+        let _ = std::fs::remove_file(path);
     }
 }

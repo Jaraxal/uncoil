@@ -329,6 +329,9 @@ export interface Capabilities {
 	/** Features of a supported device not yet confirmed on it (their writes wait for a check). */
 	unverified?: Feature[];
 	actuation?: ActuationCapabilities | null;
+	dpi_storage?: 'nostore' | 'varstore' | null;
+	dpi_step?: number | null;
+	scroll_modes?: ('tactile' | 'free_spin' | 'precision_tactile')[];
 }
 
 /** `capabilities` with `probe`: `0F/80` regions and, per region LED, the firmware effects it lists. */
@@ -345,6 +348,10 @@ export interface KeyMapping {
 	/** Spec string, e.g. `"key PRINT_SCREEN"`, `"razer 11"`, `"button 4"`, `"off"`. */
 	function: string;
 	description: string;
+	/** Factory mapping on the normal layer, when recorded in the device definition. */
+	default_function?: string | null;
+	/** True when the journal has a recorded original for this key on this profile and layer. */
+	has_original?: boolean;
 }
 
 export interface WriteResult<T> {

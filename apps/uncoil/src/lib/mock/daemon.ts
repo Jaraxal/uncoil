@@ -41,15 +41,17 @@ const MOUSE = 'razer-basilisk-v3-pro';
 /** Experimental: no lighting, checks start untested. */
 const DA = 'razer-deathadder-v3-pro';
 
+const baseKeymap = {
+	[KB]: { normal: structuredClone(kbNormal), hypershift: structuredClone(kbFn) },
+	[HM]: { normal: structuredClone(hmNormal), hypershift: structuredClone(hmFn) },
+	[MOUSE]: { normal: structuredClone(mouseNormal), hypershift: structuredClone(mouseFn) },
+	[DA]: { normal: structuredClone(deathAdderNormal), hypershift: structuredClone(deathAdderFn) }
+} as Record<string, Partial<Record<Layer, KeyMapping[]>>>;
+
 const state = {
 	devices: structuredClone(devices) as DeviceInfo[],
 	caps: { [KB]: structuredClone(capsKeyboard), [HM]: structuredClone(capsHuntsman), [MOUSE]: structuredClone(capsMouse), [DA]: structuredClone(capsDeathAdder) } as unknown as Record<string, Capabilities>,
-	keymap: {
-		[KB]: { normal: structuredClone(kbNormal), hypershift: structuredClone(kbFn) },
-		[HM]: { normal: structuredClone(hmNormal), hypershift: structuredClone(hmFn) },
-		[MOUSE]: { normal: structuredClone(mouseNormal), hypershift: structuredClone(mouseFn) },
-		[DA]: { normal: structuredClone(deathAdderNormal), hypershift: structuredClone(deathAdderFn) }
-	} as Record<string, Partial<Record<Layer, KeyMapping[]>>>,
+	keymapProfiles: new Map<string, Partial<Record<Layer, KeyMapping[]>>>(),
 	actuation: { [HM]: structuredClone(actuationHuntsman) } as unknown as Record<string, ActuationDump>,
 	actuationOriginal: new Map<string, { release_raw: number; press_raw: number }>(),
 	performance: { [MOUSE]: structuredClone(perfMouse), [DA]: structuredClone(perfDeathAdder) } as Record<string, PerformanceState>,
@@ -57,20 +59,48 @@ const state = {
 	/** What each key held before the first write (like the daemon's journal). */
 	original: new Map<string, string>(),
 	profiles: { [KB]: profilesKeyboard, [HM]: profilesHuntsman, [MOUSE]: profilesMouse, [DA]: profilesDeathAdder } as Record<string, unknown>,
-	dial: structuredClone(dialState) as DialState,
+	dialByProfile: new Map<string, DialState>(),
 	oled: structuredClone(oledState) as OledState,
 	scroll: { [MOUSE]: structuredClone(scrollMouse) } as Record<string, ScrollState>,
 	info: { [KB]: infoKeyboard, [HM]: infoHuntsman, [MOUSE]: infoMouse, [DA]: infoDeathAdder } as Record<string, DeviceDetails>
 };
 
+function keymapFor(dev: string, profile: number): Partial<Record<Layer, KeyMapping[]>> {
+	const key = `${dev}/${profile}`;
+	let entry = state.keymapProfiles.get(key);
+	if (!entry) {
+		entry = structuredClone(baseKeymap[dev] ?? {});
+		for (const rows of Object.values(entry)) {
+			if (!rows) continue;
+			for (const r of rows) {
+				r.profile = profile;
+				r.has_original = false;
+			}
+		}
+		state.keymapProfiles.set(key, entry);
+	}
+	return entry;
+}
+
+function dialFor(dev: string, profile: number): DialState {
+	const key = `${dev}/${profile}`;
+	let entry = state.dialByProfile.get(key);
+	if (!entry) {
+		entry = { ...structuredClone(dialState as DialState), profile };
+		state.dialByProfile.set(key, entry);
+	}
+	return entry;
+}
+
 // The maintainer's board has Fn+P remapped to Print Screen (docs/PROTOCOL.md); show that, with its factory
 // value as the recorded original, so Restore has something to restore.
 {
-	const p = state.keymap[KB].hypershift!.find((k) => k.name === 'P');
+	const p = keymapFor(KB, 1).hypershift?.find((k) => k.name === 'P');
 	if (p) {
-		state.original.set(`${KB}/hypershift/${p.key}`, p.function);
+		state.original.set(`${KB}/1/hypershift/${p.key}`, p.function);
 		p.function = 'key PRINT_SCREEN';
 		p.description = 'Print screen';
+		p.has_original = true;
 	}
 }
 
@@ -131,8 +161,8 @@ function gate(dev: string, feature: Feature) {
 
 const write = <T>(before: T, after: T) => ({ before, after, verified: true, unchanged: JSON.stringify(before) === JSON.stringify(after) });
 
-function findKey(dev: string, layer: Layer, key: string): KeyMapping {
-	const rows = state.keymap[dev][layer];
+function findKey(dev: string, profile: number, layer: Layer, key: string): KeyMapping {
+	const rows = keymapFor(dev, profile)[layer];
 	if (!rows) throw fail(`this device has no ${layer} layer`);
 	const k = key.startsWith('#') ? rows.find((r) => r.key === Number(key.slice(1))) : rows.find((r) => r.name === key.toUpperCase());
 	if (!k) throw fail(`no key \`${key}\``);
@@ -142,6 +172,7 @@ function findKey(dev: string, layer: Layer, key: string): KeyMapping {
 export async function mockDaemon(cmd: string, device: string | null, args: Record<string, unknown> = {}): Promise<unknown> {
 	await sleep(120 + Math.random() * 120);
 	const layer = ((args.layer as string) === 'fn' ? 'hypershift' : (args.layer as Layer)) ?? 'normal';
+	const profile = Number(args.profile ?? 1);
 	switch (cmd) {
 		case 'devices':
 			return structuredClone(state.devices);
@@ -150,12 +181,13 @@ export async function mockDaemon(cmd: string, device: string | null, args: Recor
 		case 'keymap.dump': {
 			const dev = resolve(device);
 			needs(dev, 'keymap');
-			if (!state.keymap[dev][layer]) throw fail(`this device has no ${layer} layer`);
-			return structuredClone(state.keymap[dev][layer]);
+			const rows = keymapFor(dev, profile)[layer];
+			if (!rows) throw fail(`this device has no ${layer} layer`);
+			return structuredClone(rows);
 		}
 		case 'keymap.get': {
 			const dev = resolve(device);
-			return structuredClone(findKey(dev, layer, args.key as string));
+			return structuredClone(findKey(dev, profile, layer, args.key as string));
 		}
 		case 'keymap.set':
 		case 'keymap.reset': {
@@ -163,35 +195,39 @@ export async function mockDaemon(cmd: string, device: string | null, args: Recor
 			needs(dev, 'keymap');
 			needWrite(args, dev);
 			gate(dev, 'keymap');
-			const k = findKey(dev, layer, args.key as string);
-			const id = `${dev}/${layer}/${k.key}`;
+			const k = findKey(dev, profile, layer, args.key as string);
+			const id = `${dev}/${profile}/${layer}/${k.key}`;
 			const before = structuredClone(k);
-			const target = cmd === 'keymap.set' ? (args.function as string) : (state.original.get(id) ?? k.function);
+			const target = cmd === 'keymap.set' ? (args.function as string) : (state.original.get(id) ?? k.default_function ?? k.function);
 			// Left-click guard (every mouse): never leave the normal layer without a button that left-clicks.
 			const isMouse = state.devices.find((d) => d.id === dev)?.kind === 'mouse';
-			if (isMouse && layer === 'normal' && target !== 'button 1' && !state.keymap[dev].normal!.some((r) => r.key !== k.key && r.function === 'button 1')) {
+			if (isMouse && layer === 'normal' && target !== 'button 1' && !keymapFor(dev, profile).normal!.some((r) => r.key !== k.key && r.function === 'button 1')) {
 				throw fail('This would leave no button that left-clicks. Map another button to left click first.', 'left_click_guard');
 			}
-			if (!state.original.has(id)) state.original.set(id, k.function);
-			if (cmd === 'keymap.reset') state.original.delete(id);
 			if (target === k.function) return { before, after: before, verified: true, unchanged: true };
+			if (!state.original.has(id)) state.original.set(id, k.function);
 			k.function = target;
 			k.description = describeFunction(target, dev);
+			k.has_original = state.original.has(id);
 			return { before, after: structuredClone(k), verified: true, unchanged: false };
 		}
 		case 'profile.list':
 			return structuredClone(state.profiles[resolve(device)]);
-		case 'dial.get':
-			needs(resolve(device), 'dial');
-			return structuredClone(state.dial);
+		case 'dial.get': {
+			const dev = resolve(device);
+			needs(dev, 'dial');
+			return structuredClone(dialFor(dev, profile));
+		}
 		case 'dial.set': {
 			const dev = resolve(device);
 			needWrite(args, dev);
-			const before = structuredClone(state.dial);
+			const d = dialFor(dev, profile);
+			const before = structuredClone(d);
 			if (before.mode === args.mode) return { before, after: before, verified: true, unchanged: true };
 			const modes = state.caps[KB].dial_modes;
-			state.dial = { ...state.dial, mode: args.mode as string, mode_id: modes.indexOf(args.mode as string) };
-			return { before, after: structuredClone(state.dial), verified: true, unchanged: false };
+			const next: DialState = { ...d, mode: args.mode as string, mode_id: modes.indexOf(args.mode as string) };
+			state.dialByProfile.set(`${dev}/${profile}`, next);
+			return { before, after: structuredClone(next), verified: true, unchanged: false };
 		}
 		case 'oled.get':
 			needs(resolve(device), 'oled');

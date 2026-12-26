@@ -681,6 +681,12 @@ pub struct Capabilities {
     pub unverified: Vec<Feature>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub actuation: Option<ActuationCapabilities>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dpi_storage: Option<DpiStorage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dpi_step: Option<u16>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scroll_modes: Vec<ScrollMode>,
 }
 
 /// Read from the device: `0F/80` regions and `0F/81` firmware effects per region.
@@ -701,11 +707,32 @@ pub struct KeyMapping {
     /// Spec string in JSON (`"key PRINT_SCREEN"`), accepted back by `keymap set` and backup files.
     pub function: Function,
     pub description: String,
+    /// Factory mapping on the normal layer, when the device definition records one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_function: Option<Function>,
+    /// True when uncoil's journal has a recorded original value for this key on this profile and layer.
+    #[serde(default)]
+    pub has_original: bool,
 }
 
 impl KeyMapping {
     pub fn new(profile: u8, key: u8, name: String, layer: Layer, function: Function) -> KeyMapping {
-        KeyMapping { profile, key, name, layer, description: function.describe(), function }
+        KeyMapping {
+            profile,
+            key,
+            name,
+            layer,
+            description: function.describe(),
+            function,
+            default_function: None,
+            has_original: false,
+        }
+    }
+
+    pub fn with_meta(mut self, default_function: Option<Function>, has_original: bool) -> KeyMapping {
+        self.default_function = default_function;
+        self.has_original = has_original;
+        self
     }
 }
 
