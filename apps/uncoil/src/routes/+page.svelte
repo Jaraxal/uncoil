@@ -3,7 +3,7 @@
 	import { fade } from 'svelte/transition';
 	import { BatteryMedium, Bell, ChevronDown, CircleDot, Cpu, X, Gauge, Info, Layers, Keyboard as KeyboardIcon, LayoutGrid, Lightbulb, Monitor, Mouse, Palette, RectangleHorizontal, Settings as SettingsIcon, SlidersVertical } from '@lucide/svelte';
 	import { app, connectedIds, deskSources, flushSave, hasPendingSave, loadConfig, pollStatus, reloadConfig, retrySave, saveState, scheduleSave } from '#lib/state.svelte.ts';
-	import { daemon, getDesk, inTauri, onConfigChanged } from '#lib/api.ts';
+	import { daemon, getAppSettings, getDesk, inTauri, onConfigChanged } from '#lib/api.ts';
 	import { pipe, loadDevices, shortName } from '#lib/daemon.svelte.ts';
 	import { PAGES, type PageId } from '#lib/pages.ts';
 	import { ms } from '#lib/motion.ts';
@@ -20,7 +20,7 @@
 	import PowerView from '#lib/views/PowerView.svelte';
 	import { EXPERIMENTAL, EXPERIMENTAL_TEXT } from '#lib/checks.ts';
 	import SettingsView from '#lib/views/SettingsView.svelte';
-	import AppSettingsView from '#lib/views/AppSettingsView.svelte';
+	import AppSettingsView, { applyTheme } from '#lib/views/AppSettingsView.svelte';
 	import AboutView from '#lib/views/AboutView.svelte';
 	import type { Config, DeskDevice, DeviceInfo, DeviceKind, Feature, ProfileInfo } from '#lib/types.ts';
 
@@ -267,6 +267,9 @@
 		let alive = true;
 		loadDevices();
 		loadConfig();
+		getAppSettings()
+			.then((s) => applyTheme(s.theme ?? 'system'))
+			.catch(() => {});
 		pollStatus();
 		const id = setInterval(pollStatus, 2000);
 		const ro = tabsBarEl ? new ResizeObserver(([entry]) => (tabsBarWidth = entry.contentRect.width)) : null;

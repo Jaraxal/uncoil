@@ -39,7 +39,7 @@
 	});
 </script>
 
-<Workspace title={pageTitle('settings')} subtitle={now ? `Your display is ${now}; lighting is at ${Math.round((app.status?.level ?? 1) * 100)}%.` : 'How lighting follows your monitor, and other RGB on your PC.'}>
+<Workspace title={pageTitle('settings')} scope="computer" subtitle={now ? `Your display is ${now}; lighting is at ${Math.round((app.status?.level ?? 1) * 100)}%.` : 'How lighting follows your monitor, and other RGB on your PC.'}>
 	<section class="card" aria-labelledby="display-title">
 		<h2 id="display-title" class="section-title">{isMac ? 'When the display sleeps' : 'When the display sleeps or dims'}</h2>
 		<Toggle label="Turn lighting off when the display sleeps" bind:checked={d.off_when_display_off} hint={isMac ? 'Fades the desk out when macOS turns the display off, and back when it wakes, like Synapse does.' : 'Fades the desk out when Windows turns the display off, and back when it wakes, like Synapse does.'} />

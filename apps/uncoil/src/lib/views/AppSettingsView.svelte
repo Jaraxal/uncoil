@@ -63,7 +63,7 @@
 	const isMac = typeof navigator !== 'undefined' && /Mac/i.test(navigator.userAgent);
 </script>
 
-<Workspace title={pageTitle('app')} subtitle="How the uncoil window behaves. The engine keeps your lighting running either way.">
+<Workspace title={isMac ? 'Menu bar & notifications' : pageTitle('app')} scope="computer" subtitle="How the uncoil window behaves. The engine keeps your lighting running either way.">
 	{#if settings}
 		<section class="card" aria-labelledby="appearance-title">
 			<h2 id="appearance-title" class="section-title">Appearance</h2>

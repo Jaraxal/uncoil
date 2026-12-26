@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { fade } from 'svelte/transition';
-	import { ArrowDown, ArrowUp, Eye, EyeOff, Paintbrush, Pause, Play, Plus, Redo2, Trash2, Undo2 } from '@lucide/svelte';
+	import { ArrowDown, ArrowUp, Eye, EyeOff, Paintbrush, Plus, Redo2, Trash2, Undo2 } from '@lucide/svelte';
 	import { ms } from '#lib/motion.ts';
 	import Workspace from '#lib/components/Workspace.svelte';
 	import { pageTitle } from '#lib/pages.ts';
@@ -216,7 +216,7 @@
 	const displayOrder = $derived(studio ? studio.layers.map((l, i) => ({ l, i, key: layerKey(l) })).reverse() : []);
 </script>
 
-<Workspace title={pageTitle('studio')} subtitle="Stack effects in layers. Each layer can cover the whole desk, some devices, or lights you pick." panelLabel="Layer settings">
+<Workspace title={pageTitle('studio')} scope="computer" subtitle="Stack effects in layers. Each layer can cover the whole desk, some devices, or lights you pick." panelLabel="Layer settings">
 	{#snippet tools()}
 		{#if picking(layer?.mask)}<span class="hint">Click or drag on the desk to pick lights</span>{/if}
 		<div class="history-tools" role="group" aria-label="Edit history">
@@ -227,9 +227,6 @@
 				<Redo2 size={14} />Redo
 			</button>
 		</div>
-		<button class="btn-quiet" type="button" aria-pressed={preview.state.paused} onclick={() => (preview.state.paused = !preview.state.paused)}>
-			{#if preview.state.paused}<Play size={14} />Play preview{:else}<Pause size={14} />Pause preview{/if}
-		</button>
 	{/snippet}
 
 	<div class="stage-desk">
@@ -238,6 +235,8 @@
 			colors={preview.state.colors}
 			{away}
 			{marked}
+			paused={preview.state.paused}
+			onpause={() => (preview.state.paused = !preview.state.paused)}
 			onpick={picking(layer?.mask) ? pick : preview.needs('keys') ? (h, phase) => phase === 'start' && preview.press(h.x, h.y) : undefined}
 			pickLabel={picking(layer?.mask) ? 'Your desk. Click or drag to pick lights for this layer.' : 'Your desk. Click a key to preview a key press.'}
 			onmove={handleMove}

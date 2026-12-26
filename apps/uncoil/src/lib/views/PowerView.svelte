@@ -147,7 +147,7 @@
 {:else if pipe.unreachable || (!device && !hasLoaded)}
 	<PipeUnavailable page="power" unreachable={pipe.unreachable} />
 {:else}
-	<Workspace title={pageTitle('power')} badge={experimentalBadge(deviceId)} subtitle="The sleep timer and low battery warning are saved in the mouse, so they keep working without uncoil.">
+	<Workspace title={pageTitle('power')} scope="device" badge={experimentalBadge(deviceId)} subtitle="The sleep timer and low battery warning are saved in the mouse, so they keep working without uncoil.">
 		{#if loadError}
 			<p class="outcome bad" role="alert">{loadError}</p>
 		{:else if power}

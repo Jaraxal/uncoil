@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { fade } from 'svelte/transition';
-	import { ChevronRight, Layers, Paintbrush, Pause, Play, Redo2, RotateCcw, Undo2, X } from '@lucide/svelte';
+	import { ChevronRight, Layers, Paintbrush, Redo2, RotateCcw, Undo2, X } from '@lucide/svelte';
 	import { ms } from '#lib/motion.ts';
 	import Workspace from '#lib/components/Workspace.svelte';
 	import { pageTitle } from '#lib/pages.ts';
@@ -63,6 +63,7 @@
 
 	// ---- what is being lit: the whole desk, some devices, or picked lights ------------------------------
 	let target = $state<Target>({ kind: 'desk' });
+	let hoveredEffect = $state<LayerKind | null>(null);
 	let replacedStudio = $state(false);
 	const zoned = $derived(zonable(config));
 	const PC = 'openrgb:';
@@ -384,9 +385,6 @@
 				<Redo2 size={14} />Redo
 			</button>
 		</div>
-		<button class="btn-quiet" type="button" aria-pressed={preview.state.paused} onclick={() => (preview.state.paused = !preview.state.paused)}>
-			{#if preview.state.paused}<Play size={14} />Play preview{:else}<Pause size={14} />Pause preview{/if}
-		</button>
 	{/snippet}
 
 	<div class="stage-desk">
@@ -396,6 +394,8 @@
 			{away}
 			{marked}
 			chosen={chosenIds}
+			paused={preview.state.paused}
+			onpause={() => (preview.state.paused = !preview.state.paused)}
 			onpick={zoned && target.kind === 'lights' ? pick : undefined}
 			ondevice={zoned && target.kind !== 'lights' ? clickDevice : undefined}
 			pickLabel={target.kind === 'lights' ? 'Your desk. Click or drag to pick lights.' : `Your desk. Click a device to give it its own effect; ${isMac ? 'Cmd-click' : 'Ctrl-click'} to add another.`}
@@ -475,10 +475,14 @@
 					tabindex={i === effectTabStop ? 0 : -1}
 					title={e.note}
 					onfocus={() => (focusedEffectIndex = i)}
+					onpointerenter={() => (hoveredEffect = e.kind)}
+					onpointerleave={() => {
+						if (hoveredEffect === e.kind) hoveredEffect = null;
+					}}
 					onclick={() => setKind(e.kind)}
 					onkeydown={(ev) => onEffectKeydown(ev, i)}
 				>
-					<span class="swatch"><EffectSwatch effect={shown} /></span>
+					<span class="swatch"><EffectSwatch effect={shown} active={current?.kind === e.kind || hoveredEffect === e.kind} paused={preview.state.paused} /></span>
 					<span class="name">{e.label}</span>
 					<span class="note">{e.note}</span>
 				</button>

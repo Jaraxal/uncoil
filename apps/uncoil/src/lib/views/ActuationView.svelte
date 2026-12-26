@@ -440,6 +440,7 @@
 {:else}
 	<Workspace
 		title={pageTitle('actuation')}
+		scope="device"
 		badge={experimentalBadge(deviceId)}
 		subtitle="Set how far keys travel before they register. Saved directly in the keyboard, per profile."
 		panelLabel="Actuation settings"

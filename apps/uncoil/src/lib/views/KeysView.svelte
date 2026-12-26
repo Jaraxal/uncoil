@@ -493,7 +493,7 @@
 {:else if pipe.unreachable || (!device && !hasLoaded)}
 	<PipeUnavailable page={isMouse ? 'buttons' : 'keys'} unreachable={pipe.unreachable} />
 {:else}
-	<Workspace title={pageTitle(isMouse ? 'buttons' : 'keys')} badge={experimentalBadge(deviceId)} subtitle="Changes are saved in the {word} itself, so they keep working without uncoil." panelLabel={isMouse ? 'Selected button' : 'Selected key'}>
+	<Workspace title={pageTitle(isMouse ? 'buttons' : 'keys')} scope="device" badge={experimentalBadge(deviceId)} subtitle="Changes are saved in the {word} itself, so they keep working without uncoil." panelLabel={isMouse ? 'Selected button' : 'Selected key'}>
 		{#snippet tools()}
 			<div class="tool-row">
 				{#if profiles && profiles.ids.length > 1}

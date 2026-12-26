@@ -385,6 +385,7 @@
 {:else}
 	<Workspace
 		title={pageTitle('performance')}
+		scope={perf?.dpi && !isStoredDpi && !perf.stages && !pollOptions.length && !hasScroll ? 'session' : 'device'}
 		badge={experimentalBadge(deviceId)}
 		subtitle={perf
 			? isStoredDpi

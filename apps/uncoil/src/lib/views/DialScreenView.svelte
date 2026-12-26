@@ -229,7 +229,7 @@
 {:else if pipe.unreachable || (!device && !hasLoaded)}
 	<PipeUnavailable page="dial" unreachable={pipe.unreachable} />
 {:else}
-	<Workspace title={pageTitle('dial')} subtitle="Saved in the keyboard, so they work without uncoil.">
+	<Workspace title={pageTitle('dial')} scope="device" subtitle="Saved in the keyboard, so they work without uncoil.">
 		{#snippet tools()}
 			{#if hasDial && profiles && profiles.ids.length > 1}
 				<label class="prof">
