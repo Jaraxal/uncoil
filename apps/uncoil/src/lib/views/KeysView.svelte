@@ -64,11 +64,12 @@
 	});
 
 	const device = $derived(pipe.devices.find((d) => d.id === deviceId) ?? null);
-	const isMouse = $derived(device?.kind === 'mouse');
+	const isMouse = $derived((device?.kind ?? caps?.kind) === 'mouse');
 	const word = $derived(isMouse ? 'mouse' : 'keyboard');
 
 	async function dumpLayer(id: string, profile: number, l: Layer, existingToken?: number) {
 		const token = existingToken ?? ++loadToken;
+		const prevSelected = selectedId;
 		loading = true;
 		loadError = null;
 		openConfirm = null;
@@ -88,7 +89,7 @@
 			loadedProfile = profile;
 			loadedLayer = l;
 			hasLoaded = true;
-			selectedId = r[0]?.key ?? null;
+			selectedId = prevSelected !== null && r.some((k) => k.key === prevSelected) ? prevSelected : (r[0]?.key ?? null);
 		} catch (e) {
 			if (token !== loadToken) return;
 			loadError = errorText(e);
@@ -402,6 +403,7 @@
 		<div class="map" aria-busy={loading}>
 			{#if loadError}
 				<p class="outcome bad" role="alert">{loadError}</p>
+				<button type="button" class="btn-quiet" disabled={loading || busy} onclick={() => (selectedProfile !== null ? dumpLayer(deviceId, selectedProfile, layer) : initDevice(deviceId))}>Retry</button>
 			{:else if profileNeeded}
 				<p class="note">The {word} didn’t report which profile is active. Pick a profile above to view and edit its {unit[1]}.</p>
 			{:else if !isMouse}

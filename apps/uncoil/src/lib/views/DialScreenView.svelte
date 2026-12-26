@@ -21,11 +21,12 @@
 	});
 	const device = $derived(pipe.devices.find((d) => d.id === deviceId) ?? null);
 	const present = $derived(!!device);
-	const hasDial = $derived(!!device?.features.includes('dial'));
-	const hasOled = $derived(!!device?.features.includes('oled'));
 
 	// Experimental devices (and unconfirmed features): saving stays off until the read-only check passes.
 	let caps = $state<Capabilities | null>(null);
+	const features = $derived(device?.features ?? caps?.features ?? []);
+	const hasDial = $derived(features.includes('dial'));
+	const hasOled = $derived(features.includes('oled'));
 	let profiles = $state<ProfileInfo | null>(null);
 	let selectedProfile = $state<number | null>(null);
 	let profileNeeded = $state(false);
@@ -48,7 +49,7 @@
 	const dialModeLabel = (m: string | null | undefined) => (m ? (DIAL_MODES[m] ?? m) : 'Unknown');
 	const dialLocked = $derived(locked(caps, 'dial'));
 	const oledLocked = $derived(locked(caps, 'oled'));
-	const gated = $derived((['dial', 'oled'] as Feature[]).filter((f) => device?.features.includes(f)));
+	const gated = $derived((['dial', 'oled'] as Feature[]).filter((f) => features.includes(f)));
 	const onchecks = (checks: FeatureCheck[]) => caps && (caps = { ...caps, checks });
 	const dialModes = $derived(caps?.dial_modes ?? []);
 
@@ -285,7 +286,12 @@
 							onconfirm={saveDial}
 						/>
 					{/if}
-					{#if dialNote}<p class="outcome" class:bad={!dialNote.ok} role="status">{dialNote.text}</p>{/if}
+					{#if dialNote}
+						<p class="outcome" class:bad={!dialNote.ok} role="status">{dialNote.text}</p>
+						{#if dialError}
+							<button type="button" class="btn-quiet" disabled={dialLoading || dialBusy} onclick={() => (selectedProfile !== null ? loadDial(deviceId, selectedProfile) : initDevice(deviceId, hasDial, hasOled))}>Retry</button>
+						{/if}
+					{/if}
 				</section>
 			{/if}
 			{#if hasOled}

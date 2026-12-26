@@ -154,9 +154,8 @@
 		const stored = isStoredDpi;
 		const hasCaps = !!caps;
 		const lockedNow = dpiLocked;
-		const cur = untrack(() => perf?.dpi);
 		clearTimeout(liveTimer);
-		if (!hasCaps || stored || !cur || lockedNow || (x === cur.x && y === cur.y)) return;
+		if (!hasCaps || stored || !untrack(() => perf?.dpi) || lockedNow) return;
 		const reqKey = `${x}x${y}`;
 		if (reqKey === lastSentDpi) return;
 		liveTimer = setTimeout(async () => {

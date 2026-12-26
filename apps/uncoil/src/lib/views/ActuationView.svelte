@@ -451,6 +451,7 @@
 		<div class="map" aria-busy={loading}>
 			{#if loadError}
 				<p class="outcome bad" role="alert">{loadError}</p>
+				<button type="button" class="btn-quiet" disabled={loading || busy} onclick={() => load(deviceId, selectedProfile)}>Retry</button>
 			{:else if profileNeeded}
 				<p class="note">The keyboard didn’t report which profile is active. Pick a profile above to view and edit actuation points.</p>
 			{:else if board && caps && dump}

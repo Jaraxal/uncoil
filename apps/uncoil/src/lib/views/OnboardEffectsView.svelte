@@ -16,11 +16,21 @@
 		if (!pipe.loaded) loadDevices();
 	});
 	const device = $derived(pipe.devices.find((d) => d.id === deviceId) ?? null);
-	const word = $derived(device?.kind === 'keyboard' ? 'keyboard' : device?.kind === 'mouse' ? 'mouse' : device?.kind === 'mousemat' ? 'mat' : 'device');
-
 	let caps = $state<Capabilities | null>(null);
+	let hasLoaded = $state(false);
+	const kind = $derived(device?.kind ?? caps?.kind);
+	const word = $derived(kind === 'keyboard' ? 'keyboard' : kind === 'mouse' ? 'mouse' : kind === 'mousemat' ? 'mat' : 'device');
+
 	$effect(() => {
-		if (device) daemon<Capabilities>('capabilities', deviceId).then((c) => (caps = c)).catch(() => (caps = null));
+		const id = deviceId;
+		if (!device) return;
+		daemon<Capabilities>('capabilities', id)
+			.then((c) => {
+				if (id !== deviceId) return;
+				caps = c;
+				hasLoaded = true;
+			})
+			.catch(() => (caps = null));
 	});
 
 	const LABEL: Record<string, string> = { off: 'Off', static: 'Static', breathing: 'Breathing', spectrum: 'Spectrum', wave: 'Wave', wheel: 'Wheel', reactive: 'Reactive', starlight: 'Starlight' };
@@ -67,7 +77,7 @@
 
 {#if !pipe.loaded}
 	<p class="loading">Connecting to the engine…</p>
-{:else if pipe.unreachable || !device}
+{:else if pipe.unreachable || (!device && !hasLoaded)}
 	<PipeUnavailable page="effects" unreachable={pipe.unreachable} />
 {:else}
 	<Workspace title={pageTitle('effects')} badge={experimentalBadge(deviceId)} subtitle="Let the {word} run one of its built-in effects by itself: no CPU at all, but it won't flow across the desk. Nothing is saved; unplugging or switching back ends it.">
@@ -93,7 +103,7 @@
 					{/if}
 					<div class="row">
 						<button type="button" class="btn" disabled={busy || !caps} onclick={() => run(false)}>Run on the {word}</button>
-						{#if device.hw_effect}
+						{#if device?.hw_effect}
 							<button type="button" class="btn-quiet" disabled={busy} onclick={() => run(true)}>Back to uncoil's effect</button>
 						{/if}
 					</div>

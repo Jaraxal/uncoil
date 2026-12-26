@@ -43,6 +43,7 @@ const history = $state({
 
 let lastCoalesceKey: string | null = null;
 let lastCoalesceAt = 0;
+let editGeneration = 0;
 
 type LightingSnapshot = Pick<Config, 'effect' | 'brightness' | 'saturation' | 'desk'>;
 
@@ -78,6 +79,7 @@ export function clearConfigHistory() {
  */
 export function recordConfigChange(coalesceKey?: string, before?: Config | string) {
 	if (!app.config && before === undefined) return;
+	editGeneration++;
 	const beforeJson =
 		typeof before === 'string'
 			? (() => {
@@ -294,18 +296,41 @@ export async function loadConfig(): Promise<boolean> {
 }
 
 /** Discard pending debounced writes and reload `config.json` from disk. */
-export async function reloadConfig(): Promise<boolean> {
+export async function reloadConfig(options: { onlyIfClean?: boolean } = {}): Promise<boolean> {
+	if (options.onlyIfClean) {
+		const gen = editGeneration;
+		try {
+			const loaded = await getConfig();
+			if (editGeneration !== gen || hasPendingSave() || app.saveConflict) {
+				app.saveConflict = true;
+				app.saveError = 'config.json was changed outside the app. Keep your changes or reload the file.';
+				saveState.status = 'conflict';
+				return false;
+			}
+			app.config = loaded;
+			app.loadError = null;
+			resetConfigBaseline(loaded);
+			return true;
+		} catch (e) {
+			app.loadError = String(e);
+			return false;
+		}
+	}
 	clearPendingTimer();
 	debouncedConfig = null;
 	debouncedJson = '';
 	writeQueueConfig = null;
 	writeQueueJson = '';
 	saveState.pending = false;
+	app.saveError = null;
+	app.saveConflict = false;
+	saveState.status = 'idle';
 	return loadConfig();
 }
 
 /** Persist the config ~300 ms after the last change; the daemon hot-reloads the file. */
 export function scheduleSave(config: Config) {
+	editGeneration++;
 	const snap = snapshotConfig(config);
 	const json = JSON.stringify(snap);
 	if (json === saveState.savedJson && !saveState.saving && !app.saveError && !app.saveConflict) {
@@ -333,29 +358,35 @@ export function scheduleSave(config: Config) {
 	}, 300);
 }
 
-/** Immediately flush any pending debounced or unsaved config edits. */
+/** Immediately flush pending debounced or unsaved config edits until settled or failed. */
 export async function flushSave(): Promise<boolean> {
-	clearPendingTimer();
-	if (debouncedConfig) {
-		writeQueueConfig = debouncedConfig;
-		writeQueueJson = debouncedJson;
-		debouncedConfig = null;
-		debouncedJson = '';
-	} else if (!writeQueueConfig && app.config && saveState.savedJson && !app.saveConflict) {
-		const snap = snapshotConfig(app.config);
-		const json = JSON.stringify(snap);
-		if (json !== saveState.savedJson) {
-			writeQueueConfig = snap;
-			writeQueueJson = json;
+	while (true) {
+		clearPendingTimer();
+		if (debouncedConfig) {
+			writeQueueConfig = debouncedConfig;
+			writeQueueJson = debouncedJson;
+			debouncedConfig = null;
+			debouncedJson = '';
+		} else if (!writeQueueConfig && app.config && saveState.savedJson && !app.saveConflict) {
+			const snap = snapshotConfig(app.config);
+			const json = JSON.stringify(snap);
+			if (json !== saveState.savedJson) {
+				writeQueueConfig = snap;
+				writeQueueJson = json;
+			}
 		}
+		if (activeSave) {
+			const ok = await activeSave;
+			if (!ok || app.saveConflict) return false;
+			continue;
+		}
+		if (writeQueueConfig) {
+			const ok = await drainSaves();
+			if (!ok || app.saveConflict) return false;
+			continue;
+		}
+		return !app.saveError && !app.saveConflict;
 	}
-	if (activeSave) {
-		const first = await activeSave;
-		if (writeQueueConfig && !app.saveConflict) return drainSaves();
-		return first;
-	}
-	if (writeQueueConfig) return drainSaves();
-	return !app.saveError && !app.saveConflict;
 }
 
 /** Retry saving the current config (or last attempted snapshot); forces overwrite after a conflict. */

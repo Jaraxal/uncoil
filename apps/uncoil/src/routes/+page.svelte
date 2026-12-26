@@ -101,7 +101,7 @@
 	const activeDevice = $derived(liveDevice ?? (lastActiveDevice && lastActiveDevice.id === tab ? lastActiveDevice : null));
 	const disconnectedDevice = $derived(tab !== 'desk' && tab !== 'settings' && !!app.status && !liveDevice && activeDevice !== null);
 	const displayTabs = $derived.by((): Tab[] =>
-		disconnectedDevice && activeDevice && !tabs.some((t) => t.id === activeDevice.id) ? [...tabs, activeDevice] : tabs
+		tab !== 'desk' && tab !== 'settings' && !liveDevice && activeDevice && !tabs.some((t) => t.id === activeDevice.id) ? [...tabs, activeDevice] : tabs
 	);
 	/** The open device's id alone: device pages reload when it changes, not when the tab list is rebuilt. */
 	const deviceId = $derived(activeDevice?.id ?? '');
@@ -288,7 +288,7 @@
 				saveState.status = 'conflict';
 				return;
 			}
-			void reloadConfig();
+			void reloadConfig({ onlyIfClean: true });
 		}).then((u) => {
 			if (alive) unlistenConfig = u;
 			else u();

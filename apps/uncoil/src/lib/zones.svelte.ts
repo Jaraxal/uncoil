@@ -41,8 +41,14 @@ export function zonable(config: Config): boolean {
 	if (!rest.every((l) => plain(l) && zoneMask(l.mask))) return false;
 	if (rest.filter((l) => isLightsMask(l.mask)).length > 1) return false;
 	const seen = new Set<string>();
+	let seenLights = false;
 	for (const l of rest) {
+		if (isLightsMask(l.mask)) {
+			seenLights = true;
+			continue;
+		}
 		if (l.mask.kind !== 'devices') continue;
+		if (seenLights) return false;
 		for (const id of l.mask.ids) {
 			if (seen.has(id)) return false;
 			seen.add(id);
