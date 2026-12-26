@@ -479,3 +479,10 @@ export interface AppSettings {
 	/** Window appearance override; missing on older files means `system`. */
 	theme?: Theme;
 }
+
+/** Tail of the daemon's log file (`uncoild.log`), with home-directory paths redacted. */
+export interface EngineLog {
+	exists: boolean;
+	lines: string[];
+	truncated: boolean;
+}

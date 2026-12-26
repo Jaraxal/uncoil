@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onMount, untrack, type Component } from 'svelte';
 	import { fade } from 'svelte/transition';
-	import { BatteryMedium, Bell, ChevronDown, CircleDot, Cpu, X, Gauge, Info, Layers, Keyboard as KeyboardIcon, LayoutGrid, Lightbulb, Monitor, Mouse, Palette, RectangleHorizontal, Settings as SettingsIcon, SlidersVertical, Zap } from '@lucide/svelte';
+	import { Activity, BatteryMedium, ChevronDown, CircleDot, Cpu, X, Gauge, Info, Layers, Keyboard as KeyboardIcon, LayoutGrid, Lightbulb, Monitor, Mouse, Palette, RectangleHorizontal, Settings as SettingsIcon, SlidersHorizontal, SlidersVertical, Zap } from '@lucide/svelte';
 	import { app, connectedIds, deskSources, flushSave, hasPendingSave, loadConfig, pollStatus, reloadConfig, retrySave, saveState, scheduleSave } from '#lib/state.svelte.ts';
 	import { daemon, getAppSettings, getDesk, inTauri, onBatteryUpdated, onConfigChanged } from '#lib/api.ts';
 	import { batteryFor, clearHwEffects, pipe, loadBatteries, loadDevices, shortName } from '#lib/daemon.svelte.ts';
@@ -21,6 +21,7 @@
 	import { EXPERIMENTAL, EXPERIMENTAL_TEXT } from '#lib/checks.ts';
 	import SettingsView from '#lib/views/SettingsView.svelte';
 	import AppSettingsView, { applyTheme } from '#lib/views/AppSettingsView.svelte';
+	import EngineView from '#lib/views/EngineView.svelte';
 	import AboutView from '#lib/views/AboutView.svelte';
 	import type { Config, DeskDevice, DeviceInfo, DeviceKind, Feature, ProfileInfo } from '#lib/types.ts';
 
@@ -48,8 +49,7 @@
 		return desk.some((d) => d.id.startsWith('openrgb:')) || (app.status?.openrgb?.devices.length ?? 0) > 0;
 	});
 	const deskEntries = $derived(showPc ? DESK : DESK.filter((e) => e.id !== 'pc'));
-	const appLabel = isMac ? 'Menu bar & notifications' : PAGES.app.label;
-	const SETTINGS: Entry[] = [entry('settings', Monitor), { id: 'app', label: appLabel, icon: Bell }, entry('about', Info)];
+	const SETTINGS: Entry[] = [entry('app', SlidersHorizontal), entry('settings', Monitor), entry('engine', Activity), entry('about', Info)];
 	/** What a device can do before the engine has said (or while it's unplugged): today's defaults per kind. */
 	const DEFAULT_FEATURES: Record<DeviceKind, Feature[]> = {
 		keyboard: ['keymap', 'dial', 'hw_effects'],
@@ -213,13 +213,18 @@
 		tab = id;
 		const list = entriesFor(id);
 		const last = remembered.get(id);
-		if (last && list.some((f) => f.id === last)) {
+		if (last && list.some((f) => f.id === last) && !(id === 'settings' && app.loadError && last === 'settings')) {
 			feature = last;
 		} else if (id === 'settings' && app.loadError) {
 			feature = 'app';
 		} else {
 			feature = list[0].id;
 		}
+	}
+	function openEngine() {
+		moreOpen = false;
+		if (tab !== 'settings') openTab('settings');
+		feature = 'engine';
 	}
 	// The engine's device list can arrive after a tab is open; keep the page on something the rail offers.
 	$effect(() => {
@@ -296,8 +301,10 @@
 		const onUnload = () => {
 			void flushSave();
 		};
+		const onOpenEngine = () => openEngine();
 		window.addEventListener('pagehide', onUnload);
 		window.addEventListener('beforeunload', onUnload);
+		window.addEventListener('uncoil:open-engine', onOpenEngine);
 		// The tray's effect menu edits config.json; preserve dirty edits instead of overwriting them.
 		let unlistenConfig: (() => void) | undefined;
 		onConfigChanged(() => {
@@ -340,6 +347,7 @@
 			ro?.disconnect();
 			window.removeEventListener('pagehide', onUnload);
 			window.removeEventListener('beforeunload', onUnload);
+			window.removeEventListener('uncoil:open-engine', onOpenEngine);
 			unlistenConfig?.();
 			unlistenBattery?.();
 			unlistenFlush?.();
@@ -490,14 +498,20 @@
 			{/each}
 		</div>
 		<div class="right">
-			<span class="engine">
+			<button
+				type="button"
+				class="engine"
+				aria-current={tab === 'settings' && feature === 'engine' ? 'page' : undefined}
+				title="Open engine diagnostics"
+				onclick={openEngine}
+			>
 				<span class="dot" class:on={engine.state === 'running'} class:warn={engine.state === 'stopped'} aria-hidden="true"></span>
 				<span aria-live="polite" aria-atomic="true">
 					<span class="long">{engine.status}</span>
 					<span class="short">{engine.short}</span>
 				</span>
 				{#if engine.metrics}<span class="long num">· {engine.metrics}</span>{/if}
-			</span>
+			</button>
 			<button type="button" class="iconbtn" aria-label="Settings" aria-pressed={tab === 'settings'} title={isMac ? 'Settings (⌘,)' : 'Settings (Ctrl+,)'} onclick={() => openTab('settings')}>
 				<SettingsIcon size={17} strokeWidth={1.75} />
 			</button>
@@ -567,8 +581,11 @@
 							onclick={() => {
 								openTab('settings');
 								feature = 'app';
-							}}>Open {appLabel}</button
+							}}>Open {PAGES.app.label}</button
 						>
+					{/if}
+					{#if feature !== 'engine'}
+						<button type="button" class="btn-quiet" onclick={openEngine}>Open Engine diagnostics</button>
 					{/if}
 				</div>
 			</div>
@@ -600,7 +617,15 @@
 					{:else if feature === 'info' && activeDevice}
 						<DeviceInfoView device={{ id: activeDevice.id, name: activeDevice.name, kind: activeDevice.kind }} desk={activeDevice.desk} />
 					{:else if feature === 'settings' && app.config}
-						<SettingsView config={app.config} />
+						<SettingsView config={app.config} onopenpc={() => { openTab('desk'); feature = 'pc'; }} />
+					{:else if feature === 'engine'}
+						<EngineView
+							dismissedConflicts={dismissed}
+							ondismissconflict={(a) => {
+								if (!dismissed.includes(a)) dismissed = [...dismissed, a];
+							}}
+							onrestoreconflict={(a) => (dismissed = dismissed.filter((x) => x !== a))}
+						/>
 					{:else if feature === 'app'}
 						<AppSettingsView />
 					{:else if feature === 'about'}
@@ -804,9 +829,27 @@
 		display: flex;
 		align-items: center;
 		gap: 6px;
+		height: 30px;
+		padding: 0 9px;
+		border: 1px solid transparent;
+		border-radius: var(--radius);
+		background: none;
 		color: var(--color-ink-3);
 		font-size: 12px;
 		white-space: nowrap;
+		transition:
+			background-color var(--t-mid) var(--ease),
+			border-color var(--t-mid) var(--ease),
+			color var(--t-mid) var(--ease);
+	}
+	.engine:hover {
+		background: var(--color-surface-2);
+		color: var(--color-ink);
+	}
+	.engine[aria-current='page'] {
+		background: var(--color-surface-2);
+		border-color: var(--color-seam-2);
+		color: var(--color-ink);
 	}
 	.iconbtn {
 		display: grid;

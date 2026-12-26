@@ -56,8 +56,11 @@
 		/** Optional selection mode: brush paints via `onpick`, marquee drags a box and calls `onmarquee`. */
 		selectionTool?: 'brush' | 'marquee';
 		onmarquee?: (lights: Light[], mode: 'replace' | 'add' | 'subtract') => void;
+		/** Optional wheel center crosshair in desk coordinates (`null` = keyboard center). */
+		wheelCenter?: [number, number] | null;
+		onwheelcenter?: (center: [number, number] | null) => void;
 	}
-	let { desk, colors, away = new Set(), marked, chosen, onpick, ondevice, pickLabel, onmove, onreset, paused = false, onpause, selectionTool = 'brush', onmarquee }: Props = $props();
+	let { desk, colors, away = new Set(), marked, chosen, onpick, ondevice, pickLabel, onmove, onreset, paused = false, onpause, selectionTool = 'brush', onmarquee, wheelCenter, onwheelcenter }: Props = $props();
 
 	let fitEl: HTMLDivElement | undefined = $state();
 	let deskEl: HTMLDivElement | undefined = $state();
@@ -234,8 +237,46 @@
 		panning = true;
 		fitEl?.setPointerCapture(e.pointerId);
 	}
+	const autoWheelCenter = $derived.by((): [number, number] => {
+		const kb = desk.find((d) => d.kind === 'keyboard');
+		if (kb) return [kb.x + kb.w / 2, kb.y + kb.h / 2];
+		return [bounds.x0 + bounds.w / 2, bounds.y0 + bounds.h / 2];
+	});
+	const wheelPos = $derived(wheelCenter ?? autoWheelCenter);
+	let wheelDrag = $state(false);
+	function grabWheel(e: PointerEvent) {
+		if (e.button !== 0 || !onwheelcenter) return;
+		e.stopPropagation();
+		(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+		wheelDrag = true;
+	}
+	function dragWheel(e: PointerEvent) {
+		if (!wheelDrag || !onwheelcenter) return;
+		const pt = toDeskCoords(e.clientX, e.clientY);
+		if (!pt) return;
+		const step = e.altKey ? 20 : 10;
+		onwheelcenter([Math.round(pt.x * step) / step, Math.round(pt.y * step) / step]);
+	}
+	function dropWheel() {
+		wheelDrag = false;
+	}
+	function nudgeWheel(e: KeyboardEvent) {
+		if (!onwheelcenter) return;
+		if (e.key === 'Backspace' || e.key === 'Delete') {
+			e.preventDefault();
+			onwheelcenter(null);
+			return;
+		}
+		const step = e.shiftKey ? 1 : 0.25;
+		const d = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[e.key];
+		if (!d) return;
+		e.preventDefault();
+		const [cx, cy] = wheelPos;
+		onwheelcenter([Math.round((cx + d[0]) * 100) / 100, Math.round((cy + d[1]) * 100) / 100]);
+	}
+
 	function down(e: PointerEvent) {
-		if ((e.target as Element).closest('.tools, .handle')) return;
+		if ((e.target as Element).closest('.tools, .handle, .wheel-handle')) return;
 		if (e.button === 1 || arranging) return startPan(e);
 		if (e.button !== 0) return;
 		if (marqueeActive) {
@@ -447,6 +488,35 @@
 						})}
 					></span>
 				{/if}
+				{#if onwheelcenter}
+					<button
+						type="button"
+						class="wheel-handle"
+						class:auto={wheelCenter == null}
+						class:held={wheelDrag}
+						style:left="{((wheelPos[0] - bounds.x0) / bounds.w) * 100}%"
+						style:top="{((wheelPos[1] - bounds.y0) / bounds.h) * 100}%"
+						aria-label="Wheel center ({wheelCenter == null ? 'keyboard center' : `${wheelPos[0].toFixed(1)}, ${wheelPos[1].toFixed(1)}`})"
+						title="Drag to move the wheel center (Alt: finer steps, arrow keys to nudge, double-click or Delete to reset)"
+						onpointerdown={grabWheel}
+						onpointermove={dragWheel}
+						onpointerup={dropWheel}
+						onpointercancel={dropWheel}
+						onkeydown={nudgeWheel}
+						ondblclick={(e) => {
+							e.stopPropagation();
+							onwheelcenter(null);
+						}}
+					>
+						<svg viewBox="0 0 28 28" width="28" height="28" aria-hidden="true">
+							<circle cx="14" cy="14" r="9" class="wh-outer" />
+							<circle cx="14" cy="14" r="9" class="wh-inner" />
+							<path d="M14 2v6M14 20v6M2 14h6M20 14h6" class="wh-outer" />
+							<path d="M14 2v6M14 20v6M2 14h6M20 14h6" class="wh-inner" />
+							<circle cx="14" cy="14" r="2.2" class="wh-dot" />
+						</svg>
+					</button>
+				{/if}
 			{:else}
 				{#each items as it (it.key)}
 					<button
@@ -568,6 +638,52 @@
 			inset 0 0 0 1px var(--desk-select-inner);
 		pointer-events: none;
 		z-index: 2;
+	}
+	.wheel-handle {
+		position: absolute;
+		z-index: 4;
+		display: grid;
+		place-items: center;
+		width: 30px;
+		height: 30px;
+		padding: 0;
+		border: 0;
+		border-radius: 50%;
+		background: transparent;
+		translate: -50% -50%;
+		cursor: grab;
+		touch-action: none;
+	}
+	.wheel-handle.held {
+		cursor: grabbing;
+	}
+	.wheel-handle:focus-visible {
+		outline: 2px solid var(--desk-select-outer);
+		box-shadow: 0 0 0 4px var(--desk-select-inner);
+	}
+	.wheel-handle svg {
+		display: block;
+		pointer-events: none;
+	}
+	.wheel-handle .wh-outer {
+		fill: none;
+		stroke: var(--desk-select-inner);
+		stroke-width: 3.6;
+		stroke-linecap: round;
+	}
+	.wheel-handle .wh-inner {
+		fill: none;
+		stroke: var(--desk-select-outer);
+		stroke-width: 1.7;
+		stroke-linecap: round;
+	}
+	.wheel-handle.auto circle.wh-inner {
+		stroke-dasharray: 3 3;
+	}
+	.wheel-handle .wh-dot {
+		fill: var(--desk-select-outer);
+		stroke: var(--desk-select-inner);
+		stroke-width: 1.2;
 	}
 	.dev {
 		position: absolute;

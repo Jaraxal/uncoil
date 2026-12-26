@@ -91,7 +91,17 @@
 	let { config, onstudio }: { config: Config; onstudio: () => void } = $props();
 	const isMac = typeof navigator !== 'undefined' && /Mac/i.test(navigator.userAgent);
 
-	const preview = createPreview(() => config);
+	const previewConfig = $derived.by((): Config => ({
+		effect: config.effect,
+		brightness: config.brightness,
+		saturation: config.saturation,
+		fps: config.fps,
+		display: config.display,
+		desk: config.desk,
+		openrgb_hardware_rainbow: config.openrgb_hardware_rainbow,
+		openrgb: config.openrgb
+	}));
+	const preview = createPreview(() => previewConfig);
 	onMount(() => {
 		loadDevices();
 		const stopPreview = preview.start();
@@ -463,6 +473,19 @@
 		return !customZone && !shared?.mixed ? `${label} · Follows the desk` : label;
 	});
 	const panelKey = $derived(!zoned ? 'studio' : shared?.mixed ? 'mixed' : `${current?.kind ?? 'none'}/${targetKey}`);
+	const defaultWheelCenter = $derived.by((): [number, number] => {
+		const kb = preview.state.desk.find((d) => d.kind === 'keyboard');
+		return kb ? [kb.x + kb.w / 2, kb.y + kb.h / 2] : [8.1, 3.1];
+	});
+	const wheelActive = $derived(zoned && current?.kind === 'wheel');
+	const wheelCenter = $derived<[number, number] | null>(wheelActive && current?.kind === 'wheel' ? current.center : null);
+	function handleWheelCenter(next: [number, number] | null) {
+		replacedStudio = false;
+		recordConfigChange('wheel-center');
+		const dest = target.kind === 'desk' ? baseOf(config) : ensureZoneForEdit(config, target, name)?.effect;
+		if (!dest || dest.kind !== 'wheel') return;
+		dest.center = next ? [next[0], next[1]] : null;
+	}
 	const pct = (v: number) => `${Math.round(v)}%`;
 
 	function handleDropZone() {
@@ -853,6 +876,8 @@
 				: `Your desk. Click a device to give it its own effect; ${isMac ? 'Cmd-click' : 'Ctrl-click'} to add another.`}
 			onmove={handleMove}
 			onreset={handleResetArrangement}
+			wheelCenter={wheelActive ? wheelCenter : undefined}
+			onwheelcenter={wheelActive ? handleWheelCenter : undefined}
 		/>
 	</div>
 
@@ -1242,7 +1267,7 @@
 						<h2 class="section-title">{info?.label}</h2>
 						<p class="where">{where}</p>
 					</div>
-					<EffectSettings effect={editableEffect} />
+					<EffectSettings effect={editableEffect} {defaultWheelCenter} />
 					{#if needsKeys}
 						<Toggle label="Simulate typing in the preview" bind:checked={preview.state.simulateTyping} />
 					{/if}

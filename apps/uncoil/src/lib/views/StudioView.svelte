@@ -66,8 +66,18 @@
 	});
 
 	const previewConfig = $derived.by((): Config => {
-		if (!soloLayer || !studio) return config;
-		return { ...config, effect: { kind: 'studio', layers: [{ ...soloLayer, enabled: true }] } };
+		const base: Config = {
+			effect: config.effect,
+			brightness: config.brightness,
+			saturation: config.saturation,
+			fps: config.fps,
+			display: config.display,
+			desk: config.desk,
+			openrgb_hardware_rainbow: config.openrgb_hardware_rainbow,
+			openrgb: config.openrgb
+		};
+		if (!soloLayer || !studio) return base;
+		return { ...base, effect: { kind: 'studio', layers: [{ ...soloLayer, enabled: true }] } };
 	});
 
 	const preview = createPreview(() => previewConfig);
@@ -409,6 +419,17 @@
 		resetDesk(config);
 	}
 	const displayOrder = $derived(studio ? studio.layers.map((l, i) => ({ l, i, key: layerKey(l) })).reverse() : []);
+	const defaultWheelCenter = $derived.by((): [number, number] => {
+		const kb = preview.state.desk.find((d) => d.kind === 'keyboard');
+		return kb ? [kb.x + kb.w / 2, kb.y + kb.h / 2] : [8.1, 3.1];
+	});
+	const wheelActive = $derived(layer?.effect.kind === 'wheel');
+	const wheelCenter = $derived<[number, number] | null>(layer?.effect.kind === 'wheel' ? layer.effect.center : null);
+	function handleWheelCenter(next: [number, number] | null) {
+		if (!layer || layer.effect.kind !== 'wheel') return;
+		recordConfigChange('wheel-center');
+		layer.effect.center = next ? [next[0], next[1]] : null;
+	}
 </script>
 
 <Workspace title={pageTitle('studio')} scope="computer" subtitle="Stack effects in layers. Each layer can cover the whole desk, some devices, or lights you pick." panelLabel="Layer settings">
@@ -450,6 +471,8 @@
 				: 'Your desk. Click a key to preview a key press.'}
 			onmove={handleMove}
 			onreset={handleResetArrangement}
+			wheelCenter={wheelActive ? wheelCenter : undefined}
+			onwheelcenter={wheelActive ? handleWheelCenter : undefined}
 		/>
 	</div>
 
@@ -722,7 +745,7 @@
 							{#each EFFECTS as e (e.kind)}<option value={e.kind}>{e.label}</option>{/each}
 						</select>
 					</label>
-					<EffectSettings effect={editableLayerEffect} />
+					<EffectSettings effect={editableLayerEffect} {defaultWheelCenter} />
 					{#if preview.needs('keys') || preview.needs('audio')}
 						<div class="divider"></div>
 						{#if preview.needs('keys')}

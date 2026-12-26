@@ -100,9 +100,9 @@
 	{:else}
 		<div class="empty">
 			<h2 class="section-title">No PC lighting yet</h2>
-			<p>uncoil lights your motherboard, memory, graphics card and fans through OpenRGB. Turn on live OpenRGB in Display &amp; RGB, and the parts OpenRGB finds show up here, in place, lit with the desk's effect.</p>
+			<p>uncoil lights your motherboard, memory, graphics card and fans through OpenRGB. Turn on live OpenRGB in Lighting &amp; OpenRGB, and the parts OpenRGB finds show up here, in place, lit with the desk's effect.</p>
 			{#if onopensettings}
-				<div><button type="button" class="btn-quiet" onclick={onopensettings}>Open Display &amp; RGB settings</button></div>
+				<div><button type="button" class="btn-quiet" onclick={onopensettings}>Open Lighting &amp; OpenRGB settings</button></div>
 			{/if}
 		</div>
 	{/if}
