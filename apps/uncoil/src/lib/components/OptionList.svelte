@@ -89,7 +89,7 @@
 	}
 	.tag {
 		font-size: 11px;
-		color: var(--color-ink-4);
+		color: var(--color-ink-3);
 	}
 	.tag.now {
 		color: var(--color-ink-2);

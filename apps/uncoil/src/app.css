@@ -18,7 +18,7 @@
 	--color-surface-3: #e2ded7;
 	--color-ink: #1f1d1a;
 	--color-ink-2: #514c45;
-	--color-ink-3: #6b655d;
+	--color-ink-3: #615b53;
 	--color-ink-4: #a39d94;
 	--color-seam: #e3e0da;
 	--color-seam-2: #cfcac2;
@@ -30,7 +30,7 @@
 	--color-gel-system: #3a63c4;
 
 	--color-ok: #1f8f3f;
-	--color-warn: #b45309;
+	--color-warn: #9a4607;
 	--color-select: #1f1d1a;
 	--color-changed: #1f1d1a;
 }
@@ -72,7 +72,7 @@
 		--color-surface-3: #34302c;
 		--color-ink: #eeeae4;
 		--color-ink-2: #c2bbb1;
-		--color-ink-3: #948d83;
+		--color-ink-3: #a69f95;
 		--color-ink-4: #615b54;
 		--color-seam: #2e2b28;
 		--color-seam-2: #45413c;
@@ -80,7 +80,7 @@
 		--color-gel-media: #e0a33e;
 		--color-gel-light: #cf5aa0;
 		--color-gel-system: #5b84e0;
-		--color-ok: #58b06c;
+		--color-ok: #4ab075;
 		--color-warn: #e3b341;
 		--color-select: #eeeae4;
 		--color-changed: #eeeae4;
@@ -241,8 +241,15 @@
 		border-color: var(--color-seam-2);
 	}
 	.input:focus-visible {
-		outline: none;
+		outline: 2px solid var(--color-select);
+		outline-offset: 2px;
 		border-color: var(--color-ink-3);
+	}
+
+	/* Allow selecting and copying error messages, device details, versions, and commands. */
+	.selectable {
+		user-select: text;
+		-webkit-user-select: text;
 	}
 
 	/* A result line under an action: a status dot and what the device read back. */

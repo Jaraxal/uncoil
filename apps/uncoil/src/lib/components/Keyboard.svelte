@@ -57,10 +57,18 @@
 		selected?: string | null;
 		/** Optional multi-selection set (used by ActuationView in Per key mode). */
 		selectedKeys?: ReadonlySet<string>;
+		/** Keep the second line (.sub) visible even on narrow boards (e.g. actuation depths). */
+		keepSub?: boolean;
 		onselect?: (shape: string) => void;
 	}
-	let { device, colors, caps, selected = null, selectedKeys, onselect }: Props = $props();
+	let { device, colors, caps, selected = null, selectedKeys, keepSub = false, onselect }: Props = $props();
 	const isSelected = (name: string) => (selectedKeys ? selectedKeys.has(name) : selected === name);
+
+	function capAriaLabel(name: string, cap: Cap): string {
+		const base = cap.label ?? name;
+		if (!cap.changed || /\b(changed|differs|modified)\b/i.test(base)) return base;
+		return `${base}, changed`;
+	}
 
 	const ext = $derived(boardExtent(device));
 	const W = $derived(ext.x1 - ext.x0);
@@ -156,14 +164,18 @@
 				class="key"
 				style:--gel={cap.gel ? `var(--color-gel-${cap.gel})` : undefined}
 				class:sel={isSelected(s.name)}
+				class:has-gel={!!cap.gel}
+				class:changed={!!cap.changed}
+				data-changed={cap.changed ? 'true' : undefined}
 				style={pos(s.x, s.y, s.w - 0.14, s.h - 0.14)}
 				aria-pressed={isSelected(s.name)}
-				aria-label={cap.label ?? s.name}
+				aria-label={capAriaLabel(s.name, cap)}
 				onclick={() => onselect?.(s.name)}
 			>
 				{#if cap.gel}<span class="tab" aria-hidden="true"></span>{/if}
+				{#if cap.changed}<span class="changed-mark" aria-hidden="true"></span>{/if}
 				<span class="legend">{legend}</span>
-				{#if cap.sub}<span class="sub">{cap.sub}</span>{/if}
+				{#if cap.sub}<span class="sub" class:keep={keepSub}>{cap.sub}</span>{/if}
 			</button>
 		{:else}
 			<span class="key" class:fixed={interactive} style={pos(s.x, s.y, s.w - 0.14, s.h - 0.14)} style:--c={colors?.[i]} aria-hidden="true">
@@ -272,6 +284,21 @@
 		height: max(3px, 0.45cqw);
 		background: var(--gel);
 	}
+	.changed-mark {
+		position: absolute;
+		z-index: 1;
+		top: max(4px, 0.55cqw);
+		right: max(4px, 0.6cqw);
+		width: max(4px, 0.5cqw);
+		height: max(4px, 0.5cqw);
+		border-radius: 50%;
+		background: var(--color-changed);
+		box-shadow: 0 0 0 1px var(--cap);
+		pointer-events: none;
+	}
+	.key.has-gel .changed-mark {
+		top: calc(max(3px, 0.45cqw) + 2px);
+	}
 	.legend {
 		font-size: clamp(10px, 1.6cqw, 15px);
 		font-weight: 600;
@@ -287,6 +314,9 @@
 		white-space: nowrap;
 		overflow: hidden;
 		text-overflow: ellipsis;
+	}
+	.sub.keep {
+		font-variant-numeric: tabular-nums;
 	}
 	.key.sel {
 		outline: 2px solid var(--color-select);
@@ -323,7 +353,7 @@
 
 	/* Too narrow for a second line: the gel tab alone marks the key; the list below names it. */
 	@container (max-width: 640px) {
-		.sub {
+		.sub:not(.keep) {
 			display: none;
 		}
 	}

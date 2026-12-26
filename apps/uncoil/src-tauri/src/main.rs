@@ -223,19 +223,34 @@ pub fn show_window<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) {
     }
 }
 
-/// Size the window to the monitor it opens on: about 56% x 62.5% of it (1440x900 on a 2560x1440 screen),
-/// never below the minimum and never past 1600x1000, then centre and show it. The window starts hidden so
+/// Target logical window size for a monitor of `(screen_w, screen_h)` logical pixels:
+/// at least 1280x800 when the monitor fits, scaling up to 56.25% x 62.5% (1440x900 on 1440p)
+/// and capped at 1600x1000, while respecting the 1024x680 minimum and leaving taskbar/menu room.
+fn window_size_for_screen(screen_w: f64, screen_h: f64) -> (f64, f64) {
+    let width = (screen_w * 0.5625).max(1280.0).clamp(1024.0, 1600.0).min(screen_w);
+    let max_h = (screen_h - 48.0).max(680.0).min(screen_h);
+    let height = (screen_h * 0.625).max(800.0).clamp(680.0, 1000.0).min(max_h);
+    (width.round(), height.round())
+}
+
+/// Size the window to the monitor it opens on (at least 1280x800 when it fits, 1440x900 on a
+/// 2560x1440 screen, capped at 1600x1000), then centre and show it. The window starts hidden so
 /// it never flashes at the config's fallback size.
 fn size_to_monitor<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) {
     if let Ok(Some(monitor)) = window.current_monitor() {
         let scale = monitor.scale_factor();
         let screen = monitor.size().to_logical::<f64>(scale);
-        let width = (screen.width * 0.5625).clamp(1024.0, 1600.0).min(screen.width);
-        let height = (screen.height * 0.625).clamp(680.0, 1000.0).min(screen.height - 48.0);
-        let _ = window.set_size(tauri::LogicalSize::new(width.round(), height.round()));
+        let (width, height) = window_size_for_screen(screen.width, screen.height);
+        let _ = window.set_size(tauri::LogicalSize::new(width, height));
         let _ = window.center();
     }
     let _ = window.show();
+}
+
+/// Close the main window once the frontend has flushed any pending debounced config save.
+#[tauri::command]
+fn finish_close(window: tauri::Window) {
+    let _ = window.destroy();
 }
 
 /// The start-with-Windows entry launches the app with this, to start hidden in the tray.
@@ -264,12 +279,20 @@ fn main() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            use tauri::Manager;
+            static CLOSING: AtomicBool = AtomicBool::new(false);
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                use tauri::{Emitter, Manager};
                 let hide = window.app_handle().state::<AppState>().settings.lock().is_ok_and(|s| s.hide_on_close());
+                api.prevent_close();
                 if hide {
-                    api.prevent_close();
                     let _ = window.hide();
+                } else if !CLOSING.swap(true, Ordering::SeqCst) {
+                    let _ = window.emit("flush-save", ());
+                    let win = window.clone();
+                    std::thread::spawn(move || {
+                        std::thread::sleep(std::time::Duration::from_millis(400));
+                        let _ = win.destroy();
+                    });
                 }
             }
         })
@@ -281,7 +304,8 @@ fn main() {
             get_status,
             daemon,
             get_app_settings,
-            save_app_settings
+            save_app_settings,
+            finish_close
         ])
         .run(tauri::generate_context!())
         .expect("error while running uncoil");
@@ -311,6 +335,15 @@ mod tests {
         }
         let mock = std::fs::read_to_string(&path).unwrap_or_default().replace("\r\n", "\n");
         assert!(mock == real, "{} is stale; rerun with UNCOIL_UPDATE_MOCK=1", path.display());
+    }
+
+    #[test]
+    fn window_size_fits_common_monitors() {
+        assert_eq!(window_size_for_screen(1920.0, 1080.0), (1280.0, 800.0));
+        assert_eq!(window_size_for_screen(2560.0, 1440.0), (1440.0, 900.0));
+        assert_eq!(window_size_for_screen(1440.0, 900.0), (1280.0, 800.0));
+        assert_eq!(window_size_for_screen(1024.0, 720.0), (1024.0, 680.0));
+        assert_eq!(window_size_for_screen(3840.0, 2160.0), (1600.0, 1000.0));
     }
 
     #[test]

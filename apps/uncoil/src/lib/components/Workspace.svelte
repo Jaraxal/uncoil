@@ -102,14 +102,24 @@
 		background: var(--color-raised);
 		overflow: auto;
 	}
-	@container view (max-width: 720px) {
+	@container view (max-width: 1040px) {
+		.stage {
+			padding: 16px 16px 20px;
+		}
+	}
+	@container view (max-width: 900px) {
 		.ws.has-panel {
 			grid-template-columns: minmax(0, 1fr);
 			height: auto;
 		}
+		.head {
+			flex-wrap: wrap;
+		}
 		.panel {
+			padding: 16px;
 			border-left: 0;
 			border-top: var(--hair);
+			overflow: visible;
 		}
 		.stage {
 			overflow: visible;
