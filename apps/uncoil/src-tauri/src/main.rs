@@ -77,6 +77,7 @@ struct CloseTracker {
     closing: bool,
     acked: bool,
     exit_app: bool,
+    allow_exit: bool,
     epoch: u64,
 }
 
@@ -87,6 +88,10 @@ fn request_close_or_quit<R: tauri::Runtime>(app: &tauri::AppHandle<R>, exit_app:
     use tauri::{Emitter, Manager};
     let Some(window) = app.get_webview_window("main") else {
         if exit_app {
+            let state = app.state::<CloseState>();
+            if let Ok(mut s) = state.0.lock() {
+                s.allow_exit = true;
+            }
             app.exit(0);
         }
         return;
@@ -119,6 +124,12 @@ fn request_close_or_quit<R: tauri::Runtime>(app: &tauri::AppHandle<R>, exit_app:
     };
     let _ = show_existing;
     if window.emit("flush-save", ()).is_err() {
+        if exit_app {
+            let state = app.state::<CloseState>();
+            if let Ok(mut s) = state.0.lock() {
+                s.allow_exit = true;
+            };
+        }
         let _ = window.destroy();
         if exit_app {
             app.exit(0);
@@ -133,10 +144,14 @@ fn request_close_or_quit<R: tauri::Runtime>(app: &tauri::AppHandle<R>, exit_app:
             .state::<CloseState>()
             .0
             .lock()
-            .map(|s| {
+            .map(|mut s| {
                 // Once the frontend acknowledges flush-save, let finish_close decide so slow saves are never discarded.
                 let unacked = s.closing && s.epoch == epoch && !s.acked;
-                (unacked, unacked && s.exit_app)
+                let exit_now = unacked && s.exit_app;
+                if exit_now {
+                    s.allow_exit = true;
+                }
+                (unacked, exit_now)
             })
             .unwrap_or((false, false));
         if destroy_now {
@@ -174,6 +189,7 @@ fn finish_close(window: tauri::WebviewWindow, close: tauri::State<CloseState>, a
         } else {
             s.closing = true;
             s.exit_app = false;
+            s.allow_exit = true;
             (was_quit, was_quit)
         }
     };
@@ -365,6 +381,25 @@ fn is_extended_name_disallowed_for(c: char, open_quote: Option<char>) -> bool {
     is_generic_name_stop_for(c, open_quote) || matches!(c, '(' | '[' | '{' | ':' | '=' | '<' | '>' | '|')
 }
 
+fn is_standard_home_root(cand: &str) -> bool {
+    let bytes = cand.as_bytes();
+    let rest = if cand.len() > 7 && cand[..7].eq_ignore_ascii_case("/users/") {
+        &cand[7..]
+    } else if cand.len() > 6 && cand[..6].eq_ignore_ascii_case("/home/") {
+        &cand[6..]
+    } else if bytes.first().is_some_and(u8::is_ascii_alphabetic)
+        && bytes.get(1) == Some(&b':')
+        && matches!(bytes.get(2), Some(b'\\') | Some(b'/'))
+        && cand.get(3..8).is_some_and(|s| s.eq_ignore_ascii_case("users"))
+        && matches!(bytes.get(8), Some(b'\\') | Some(b'/'))
+    {
+        &cand[9..]
+    } else {
+        return false;
+    };
+    !rest.is_empty() && !rest.contains(['/', '\\'])
+}
+
 fn scan_extended_home_name(
     s: &str,
     name_start: usize,
@@ -454,7 +489,8 @@ fn sanitize_log_text_with_homes(input: &str, homes: &[&str]) -> String {
             for cand in &candidates {
                 let end = i + cand.len();
                 let is_windows = cand.contains('\\') || cand.as_bytes().get(1) == Some(&b':');
-                let continues_spaced_name = input.as_bytes().get(end) == Some(&b' ')
+                let continues_spaced_name = is_standard_home_root(cand)
+                    && input.as_bytes().get(end) == Some(&b' ')
                     && scan_extended_home_name(input, end, end, is_windows, open_quote).is_some();
                 if input.get(i..end).is_some_and(|slice| slice.eq_ignore_ascii_case(cand))
                     && is_home_boundary_next(input, end)
@@ -845,13 +881,20 @@ fn main() {
         ])
         .build(tauri::generate_context!())
         .expect("error while building uncoil")
-        .run(|app, event| {
+        .run(|app, event| match event {
+            tauri::RunEvent::ExitRequested { api, .. } => {
+                use tauri::Manager;
+                let allow_now = app.state::<CloseState>().0.lock().map(|s| s.allow_exit).unwrap_or(true);
+                if !allow_now && app.get_webview_window("main").is_some() {
+                    api.prevent_exit();
+                    request_close_or_quit(app, true);
+                }
+            }
             #[cfg(target_os = "macos")]
-            if let tauri::RunEvent::Reopen { has_visible_windows: false, .. } = event {
+            tauri::RunEvent::Reopen { has_visible_windows: false, .. } => {
                 tray::open_window(app);
             }
-            #[cfg(not(target_os = "macos"))]
-            let _ = (app, event);
+            _ => {}
         });
 }
 
@@ -1072,7 +1115,9 @@ mod tests {
         assert_eq!(s("see /Users/alice and /tmp/foo", &[]), "see ~ and /tmp/foo");
         assert_eq!(s("loaded /Users/alice (read/write)", &[]), "loaded ~ (read/write)");
         assert_eq!(s("/Users/Jane Doe/Library/x", &["/Users/Jane"]), "~/Library/x");
-        assert_eq!(s("plain /Users/Jane and foo", &["/Users/Jane"]), "plain ~ and foo");
+        assert_eq!(s("loaded /Volumes/Data/jane with a/b", &["/Volumes/Data/jane"]), "loaded ~ with a/b");
+        assert_eq!(s(r"D:\Profiles\jane is read/write", &[r"D:\Profiles\jane"]), "~ is read/write");
+        assert_eq!(s("/home/corp/jane is read/write", &["/home/corp/jane"]), "~ is read/write");
         assert_eq!(s("/Users/Sean O'Brien/Library/x", &[]), "~/Library/x");
         assert_eq!(s("'/home/dev'", &[]), "'~'");
         assert_eq!(s("/Users/Jane  Doe/Library/x", &[]), "~/Library/x");

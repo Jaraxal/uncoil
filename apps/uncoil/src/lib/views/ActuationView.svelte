@@ -43,6 +43,7 @@
 	let loadToken = 0;
 	let sessionToken = 0;
 	let dumpFresh = $state(false);
+	let profilesFresh = $state(false);
 	let loadedFor = '';
 
 	onMount(() => {
@@ -79,6 +80,7 @@
 		openConfirm = null;
 		picked = false;
 		dumpFresh = false;
+		if (profile === null) profilesFresh = false;
 		if (profile !== null && profile !== dump?.profile) {
 			dump = null;
 		}
@@ -109,6 +111,9 @@
 					loading = false;
 					return false;
 				}
+				profilesFresh = true;
+			} else if (targetProfile === null) {
+				profilesFresh = true;
 			}
 			profileNeeded = false;
 			const d = await daemon<ActuationDump>('actuation.dump', id, targetProfile !== null ? { profile: targetProfile } : {});
@@ -144,6 +149,7 @@
 			profileNeeded = false;
 			dump = null;
 			dumpFresh = false;
+			profilesFresh = false;
 			hasLoaded = false;
 			selectedIds = new Set();
 			selectedProfile = null;
@@ -155,6 +161,7 @@
 		if (present) {
 			caps = null;
 			dumpFresh = false;
+			profilesFresh = false;
 			openConfirm = null;
 			untrack(() => load(id, null));
 		} else {
@@ -162,6 +169,7 @@
 			sessionToken++;
 			caps = null;
 			dumpFresh = false;
+			profilesFresh = false;
 			openConfirm = null;
 			busy = false;
 			loading = false;
@@ -390,7 +398,13 @@
 	);
 
 	const profList = $derived(dumpFresh ? (dump?.profiles ?? profiles?.ids ?? []) : (profiles?.ids ?? dump?.profiles ?? []));
-	const activeProf = $derived(dumpFresh ? (dump?.active_profile ?? profiles?.active ?? null) : (profiles?.active ?? dump?.active_profile ?? null));
+	const activeProf = $derived(
+		dumpFresh
+			? (dump?.active_profile ?? profiles?.active ?? null)
+			: profiles
+				? profiles.active
+				: (dump?.active_profile ?? null)
+	);
 
 	async function sendWrite(cmd: 'actuation.set' | 'actuation.reset') {
 		const isReset = cmd === 'actuation.reset';
@@ -490,7 +504,7 @@
 				{#if profList.length > 1}
 					<label class="prof">
 						<span class="sr-only">Onboard profile</span>
-						<select class="input" value={selectedProfile === null ? '' : String(selectedProfile)} disabled={busy || loading || !present} onchange={(e) => switchProfile(Number(e.currentTarget.value))}>
+						<select class="input" value={selectedProfile === null ? '' : String(selectedProfile)} disabled={busy || loading || !present || !caps || !profilesFresh} onchange={(e) => switchProfile(Number(e.currentTarget.value))}>
 							{#if selectedProfile === null}
 								<option value="" disabled>Choose profile…</option>
 							{/if}
@@ -521,7 +535,7 @@
 		<div class="map" aria-busy={loading}>
 			{#if loadError}
 				<p class="outcome bad" role="alert">{loadError}</p>
-				<button type="button" class="btn-quiet" disabled={loading || busy || !present} onclick={() => load(deviceId, selectedProfile)}>Retry</button>
+				<button type="button" class="btn-quiet" disabled={loading || busy || !present} onclick={() => load(deviceId, caps && profilesFresh ? selectedProfile : null)}>Retry</button>
 			{:else if profileNeeded}
 				<p class="note">The keyboard didn’t report which profile is active. Pick a profile above to view and edit actuation points.</p>
 			{:else if board && actCaps && dump}

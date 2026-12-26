@@ -73,6 +73,7 @@
 	let batchResults = $state<StagedWriteOutcome[] | null>(null);
 	let loadToken = 0;
 	let dataFresh = $state(false);
+	let profilesFresh = $state(false);
 	let loadedFor = '';
 	let lastKind = $state<DeviceKind | undefined>(undefined);
 	let lastFeatures = $state<Feature[]>([]);
@@ -146,6 +147,7 @@
 		loading = true;
 		loadError = null;
 		dataFresh = false;
+		profilesFresh = false;
 		profileNeeded = false;
 		caps = null;
 
@@ -185,7 +187,9 @@
 					loading = false;
 					return;
 				}
+				profilesFresh = true;
 			} else {
+				profilesFresh = true;
 				p = 1;
 			}
 			selectedProfile = p;
@@ -214,6 +218,7 @@
 			loadedProfile = null;
 			loadedLayer = null;
 			dataFresh = false;
+			profilesFresh = false;
 			profileNeeded = false;
 			rows = [];
 			normal = [];
@@ -239,6 +244,7 @@
 			loadToken++;
 			caps = null;
 			dataFresh = false;
+			profilesFresh = false;
 			loading = false;
 			busy = false;
 			staged = new Map();
@@ -940,7 +946,7 @@
 							<select
 								class="input"
 								value={selectedProfile === null ? '' : String(selectedProfile)}
-								disabled={busy || loading || staged.size > 0 || !present}
+								disabled={busy || loading || staged.size > 0 || !present || !caps || !profilesFresh}
 								onchange={(e) => switchProfile(Number(e.currentTarget.value))}
 							>
 								{#if selectedProfile === null}
@@ -955,7 +961,7 @@
 						<span class="prof-tag">Profile {profiles.ids[0]}{profiles.active === profiles.ids[0] ? ' (active)' : ''}</span>
 					{/if}
 					{#if layers.length > 1}
-						<fieldset class="tool-set" disabled={busy || loading || staged.size > 0 || !present}>
+						<fieldset class="tool-set" disabled={busy || loading || staged.size > 0 || !present || !caps || !profilesFresh}>
 							<div class="layer"><Segmented label="Layer" options={layerOptions} value={layer} onchange={switchLayer} /></div>
 						</fieldset>
 					{/if}
@@ -969,7 +975,7 @@
 		<div class="map" aria-busy={loading}>
 			{#if loadError}
 				<p class="outcome bad" role="alert">{loadError}</p>
-				<button type="button" class="btn-quiet" disabled={loading || busy || !present} onclick={() => (caps && selectedProfile !== null ? dumpLayer(deviceId, selectedProfile, layer) : initDevice(deviceId))}>Retry</button>
+				<button type="button" class="btn-quiet" disabled={loading || busy || !present} onclick={() => (caps && profilesFresh && selectedProfile !== null ? dumpLayer(deviceId, selectedProfile, layer) : initDevice(deviceId))}>Retry</button>
 			{:else if profileNeeded}
 				<p class="note">The {word} didn’t report which profile is active. Pick a profile above to view and edit its {unit[1]}.</p>
 			{:else if !isMouse}

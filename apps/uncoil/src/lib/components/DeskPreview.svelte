@@ -270,6 +270,11 @@
 	function dropWheel() {
 		wheelDrag = false;
 	}
+	$effect(() => {
+		if (!onwheelcenter || isWheelPassive || arranging || (wheelCenter == null && !wheelInBounds)) {
+			wheelDrag = false;
+		}
+	});
 	function nudgeWheel(e: KeyboardEvent) {
 		if (!onwheelcenter) return;
 		if (e.key === 'Backspace' || e.key === 'Delete') {
@@ -498,7 +503,7 @@
 						})}
 					></span>
 				{/if}
-				{#if onwheelcenter && wheelInBounds}
+				{#if onwheelcenter && (wheelCenter != null || wheelInBounds)}
 					{#if isWheelPassive}
 						<span
 							class="wheel-handle passive"

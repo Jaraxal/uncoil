@@ -2,6 +2,7 @@
 // each covering some devices or some picked lights, fully opaque. A desk with no zones is a plain effect.
 // Selection is purely ephemeral: zone layers are created or updated only when an effect or setting is edited.
 import type { Config, LayerEffect, Mask, StudioLayer } from './types';
+import { MAX_STUDIO_LAYERS } from './scenes';
 
 /** What the Lighting page is editing. */
 export type Target = { kind: 'desk' } | { kind: 'devices'; ids: string[] } | { kind: 'lights' };
@@ -132,6 +133,7 @@ export function ensureZoneForEdit(config: Config, t: Target, name: (id: string) 
 	if (t.kind === 'lights') {
 		const existing = zoneFor(config, t);
 		if (existing) return existing;
+		if (layers.length >= MAX_STUDIO_LAYERS) return null;
 		const made: StudioLayer = {
 			name: 'Picked lights',
 			enabled: true,
@@ -149,6 +151,7 @@ export function ensureZoneForEdit(config: Config, t: Target, name: (id: string) 
 	}
 	// Capture what the first device currently displays before removing overlapping device layers.
 	const from = t.ids.length > 0 ? effectOn(config, t.ids[0]) : baseOf(config);
+	if (layers.length >= MAX_STUDIO_LAYERS) return null;
 	stripDevicesFromLayers(layers, t.ids, undefined, name);
 	const made: StudioLayer = {
 		name: [...new Set(t.ids.map(name))].join(', '),

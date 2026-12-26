@@ -274,6 +274,7 @@ function drainSaves(force = false): Promise<boolean> {
 				saveState.savedJson = json;
 				app.saveError = null;
 				app.saveConflict = false;
+				if (debouncedConfig && !saveTimer) armSaveTimer();
 				saveState.status = debouncedConfig || writeQueueConfig ? 'pending' : 'saved';
 				ok = true;
 			} catch (e) {
@@ -345,6 +346,19 @@ export async function reloadConfig(options: { onlyIfClean?: boolean } = {}): Pro
 	return loadConfig();
 }
 
+function armSaveTimer() {
+	clearPendingTimer();
+	saveTimer = setTimeout(() => {
+		saveTimer = undefined;
+		if (!debouncedConfig || app.saveConflict) return;
+		writeQueueConfig = debouncedConfig;
+		writeQueueJson = debouncedJson;
+		debouncedConfig = null;
+		debouncedJson = '';
+		void drainSaves();
+	}, 300);
+}
+
 /** Persist the config ~300 ms after the last change; the daemon hot-reloads the file. */
 export function scheduleSave(config: Config) {
 	const snap = snapshotConfig(config);
@@ -365,15 +379,7 @@ export function scheduleSave(config: Config) {
 	}
 	clearPendingTimer();
 	if (app.saveConflict) return;
-	saveTimer = setTimeout(() => {
-		saveTimer = undefined;
-		if (!debouncedConfig || app.saveConflict) return;
-		writeQueueConfig = debouncedConfig;
-		writeQueueJson = debouncedJson;
-		debouncedConfig = null;
-		debouncedJson = '';
-		void drainSaves();
-	}, 300);
+	armSaveTimer();
 }
 
 /** Immediately flush pending debounced or unsaved config edits until settled or failed. */

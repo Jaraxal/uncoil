@@ -804,7 +804,7 @@
 		input.value = '';
 		if (!file) return;
 		if (file.size > MAX_IMPORT_BYTES) {
-			importError = 'Scene file is too large (maximum 2 MB).';
+			importError = 'Scene file is too large (maximum 16 MB).';
 			return;
 		}
 		try {

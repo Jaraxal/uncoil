@@ -583,6 +583,10 @@
 					if (id !== deviceId || tokenAtStart !== loadToken) return;
 					const back = r.after.dpi ? `${fmt(r.after.dpi)} DPI` : 'no DPI reading';
 					if (r.unchanged) {
+						if (batchInitialDpi && (batchInitialDpi.x !== requestedDpi.x || batchInitialDpi.y !== requestedDpi.y)) {
+							savedPrev.dpi = batchInitialDpi;
+							previousSnapshot = { ...savedPrev };
+						}
 						adopt(r.after, { live: true });
 						outcomes.push({ id: 'dpi', label: 'Current DPI', status: 'unchanged', detail: `Already set to ${back}.` });
 					} else {

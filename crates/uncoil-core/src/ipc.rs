@@ -710,10 +710,10 @@ pub struct KeyMapping {
     /// Factory mapping on the normal layer, when the device definition records one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_function: Option<Function>,
-    /// True when uncoil's journal has a completed original mapping for this key on this profile and layer.
+    /// True when uncoil's journal has a recorded original mapping for this key on this profile and layer.
     #[serde(default)]
     pub has_original: bool,
-    /// Original mapping recorded by the journal before uncoil's first completed write to this key.
+    /// Original mapping recorded by the journal before uncoil's first write attempt to this key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub original_function: Option<Function>,
 }

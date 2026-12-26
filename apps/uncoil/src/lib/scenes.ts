@@ -17,7 +17,7 @@ export const SCENE_EXPORT_VERSION = 1;
 export const MAX_SCENE_NAME_LEN = 64;
 export const MAX_SCENES = 50;
 export const MAX_IMPORTED_SCENES = MAX_SCENES;
-export const MAX_IMPORT_BYTES = 2 * 1024 * 1024;
+export const MAX_IMPORT_BYTES = 16 * 1024 * 1024;
 
 export const MAX_STUDIO_LAYERS = 64;
 const MAX_COLOR_LIST_LEN = 32;
@@ -441,7 +441,7 @@ export function parseImportedScenes(
 		throw new Error('Scene import must be JSON text.');
 	}
 	if (new TextEncoder().encode(raw).length > MAX_IMPORT_BYTES) {
-		throw new Error('Scene file is too large (maximum 2 MB).');
+		throw new Error('Scene file is too large (maximum 16 MB).');
 	}
 	let parsed: unknown;
 	try {

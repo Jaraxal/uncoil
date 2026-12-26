@@ -40,6 +40,7 @@
 	let hasLoaded = $state(false);
 	let dialFresh = $state(false);
 	let oledFresh = $state(false);
+	let profilesFresh = $state(false);
 	let dial = $state<DialState | null>(null);
 	let dialChoice = $state<string | null>(null);
 	let dialLoading = $state(false);
@@ -103,6 +104,7 @@
 		caps = null;
 		dialFresh = false;
 		oledFresh = false;
+		profilesFresh = false;
 		profileNeeded = false;
 		dialLoading = false;
 		dialError = null;
@@ -148,7 +150,9 @@
 					dialError = 'The keyboard did not report any onboard profiles.';
 					return;
 				}
+				profilesFresh = true;
 			} else {
+				profilesFresh = true;
 				p = 1;
 			}
 			selectedProfile = p;
@@ -180,6 +184,7 @@
 			hasLoaded = false;
 			dialFresh = false;
 			oledFresh = false;
+			profilesFresh = false;
 			profileNeeded = false;
 			dial = null;
 			dialChoice = null;
@@ -203,6 +208,7 @@
 			caps = null;
 			dialFresh = false;
 			oledFresh = false;
+			profilesFresh = false;
 			batchResults = null;
 			if (dial) dialChoice = dial.mode;
 			if (oled && oled.brightness !== null) oledBright = oled.brightness;
@@ -363,7 +369,7 @@
 					<select
 						class="input"
 						value={selectedProfile === null ? '' : String(selectedProfile)}
-						disabled={saving || dialLoading || !present}
+						disabled={saving || dialLoading || !present || !caps || !profilesFresh}
 						onchange={(e) => switchProfile(Number(e.currentTarget.value))}
 					>
 						{#if selectedProfile === null}
@@ -524,7 +530,7 @@
 					{/if}
 					{#if dialError}
 						<p class="outcome bad" role="alert">{dialError}</p>
-						<button type="button" class="btn-quiet" disabled={dialLoading || saving || !present} onclick={() => (caps && selectedProfile !== null ? loadDial(deviceId, selectedProfile) : initDevice(deviceId, hasDial, hasOled))}>Retry</button>
+						<button type="button" class="btn-quiet" disabled={dialLoading || saving || !present} onclick={() => (caps && profilesFresh && selectedProfile !== null ? loadDial(deviceId, selectedProfile) : initDevice(deviceId, hasDial, hasOled))}>Retry</button>
 					{/if}
 				</section>
 			{/if}
