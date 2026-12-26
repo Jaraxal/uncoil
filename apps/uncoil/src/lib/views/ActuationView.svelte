@@ -187,6 +187,7 @@
 
 	const capMap = $derived.by(() => {
 		const m = new Map<string, Cap>();
+		const span = Math.max(1, maxTenths - minTenths);
 		for (const s of board?.shapes ?? []) {
 			if (!s.is_key) continue;
 			const id = keyByLed.get(s.name);
@@ -196,9 +197,11 @@
 				continue;
 			}
 			const differs = k.press_tenths !== modeTenths;
+			const tone = Math.min(1, Math.max(0, (k.press_tenths - minTenths) / span));
 			m.set(s.name, {
 				sub: formatNum(k.press_tenths),
 				changed: differs,
+				tone,
 				label: `${legendFor(s.name) || 'Space'}: ${formatMm(k.press_tenths)}${differs ? ' (differs from most keys)' : ''}`
 			});
 		}
@@ -238,7 +241,23 @@
 
 	const targetRows = $derived(scope === 'all' ? rows : rows.filter((k) => selectedIds.has(k.key)));
 	const targetValues = $derived([...new Set(targetRows.map((k) => k.press_tenths))].sort((a, b) => a - b));
+	const targetReleaseValues = $derived([...new Set(targetRows.map((k) => k.release_tenths))].sort((a, b) => a - b));
 	const isMixed = $derived(targetValues.length > 1);
+	const isReleaseMixed = $derived(targetReleaseValues.length > 1);
+	const scaleMaxTenths = $derived(Math.max(maxTenths, ...targetValues, ...targetReleaseValues));
+	const TOP_Y = 18;
+	const BOT_Y = 104;
+	const travelY = (t: number) => TOP_Y + (Math.max(0, Math.min(scaleMaxTenths, t)) / Math.max(1, scaleMaxTenths)) * (BOT_Y - TOP_Y);
+	const releaseLabel = $derived.by(() => {
+		if (!targetReleaseValues.length) return '—';
+		if (!isReleaseMixed) return formatMm(targetReleaseValues[0]);
+		return `${formatNum(targetReleaseValues[0])}–${formatMm(targetReleaseValues[targetReleaseValues.length - 1])}`;
+	});
+	const pressRangeLabel = $derived.by(() => {
+		if (!targetValues.length) return '—';
+		if (!isMixed) return formatMm(targetValues[0]);
+		return `${formatNum(targetValues[0])}–${formatMm(targetValues[targetValues.length - 1])}`;
+	});
 	const currentLabel = $derived.by(() => {
 		if (!targetRows.length) return 'None selected';
 		if (!isMixed) return formatMm(targetValues[0]);
@@ -287,6 +306,18 @@
 	const ambiguousRows = $derived(targetRows.filter((k) => k.ambiguous_original));
 	const restorableRows = $derived(targetRows.filter((k) => k.has_original && !k.ambiguous_original));
 	const dirty = $derived(targetRows.length > 0 && (!isMixed || picked) && targetRows.some((k) => k.press_tenths !== draftTenths));
+	const diagramMode = $derived<'empty' | 'preview' | 'mixed' | 'stored'>(
+		targetRows.length === 0 ? 'empty' : dirty ? 'preview' : isMixed ? 'mixed' : 'stored'
+	);
+	const diagramTag = $derived(
+		diagramMode === 'empty'
+			? 'No selection'
+			: diagramMode === 'preview'
+				? 'Preview'
+				: diagramMode === 'mixed'
+					? 'Stored range'
+					: 'Stored'
+	);
 
 	const targetTitle = $derived.by(() => {
 		if (scope === 'all') return `All ${rows.length} keys`;
@@ -536,6 +567,130 @@
 
 				<CheckNotice {deviceId} {caps} features={['actuation']} {onchecks} compact />
 
+				<div class="travel-card" role="region" aria-label="Switch travel thresholds">
+					<div class="travel-head">
+						<span class="label">Switch travel</span>
+						<span class="travel-tag">{diagramTag}</span>
+					</div>
+					<div class="travel-body">
+						<svg class="travel-svg" viewBox="0 0 88 120" width="88" height="120" aria-hidden="true">
+							<!-- Housing silhouette -->
+							<rect x="16" y="14" width="38" height="96" rx="4" fill="var(--color-surface)" stroke="var(--color-seam-2)" stroke-width="1" />
+							<!-- Writable working range band -->
+							<rect
+								x="19"
+								y={travelY(minTenths)}
+								width="32"
+								height={Math.max(2, travelY(maxTenths) - travelY(minTenths))}
+								rx="2"
+								fill="var(--color-surface-2)"
+							/>
+							<!-- Vertical travel rail -->
+							<line x1="35" y1={TOP_Y} x2="35" y2={BOT_Y} stroke="var(--color-seam-2)" stroke-width="1" />
+							<!-- Scale labels (top / bottom only so labels never overlap) -->
+							<line x1="54" y1={TOP_Y} x2="58" y2={TOP_Y} stroke="var(--color-seam-2)" stroke-width="1" />
+							<text x="61" y={TOP_Y + 3} class="travel-axis">0.0</text>
+							<line x1="54" y1={BOT_Y} x2="58" y2={BOT_Y} stroke="var(--color-seam-2)" stroke-width="1" />
+							<text x="61" y={BOT_Y + 3} class="travel-axis">{formatNum(scaleMaxTenths)}</text>
+							<!-- Top cap bezel -->
+							<line x1="14" y1="14" x2="56" y2="14" stroke="var(--color-ink-4)" stroke-width="1.5" stroke-linecap="round" />
+
+							{#if targetRows.length > 0 && !isMixed}
+								{@const py = travelY(targetValues[0])}
+								{@const ry = targetReleaseValues.length ? travelY(targetReleaseValues[0]) : null}
+								<!-- Travel depression down to stored press point -->
+								<rect x="27" y={TOP_Y} width="16" height={Math.max(2, py - TOP_Y)} fill="var(--color-surface-3)" />
+								<!-- Switch stem cross-section -->
+								<rect x="23" y="4" width="24" height="5" rx="1.5" fill="var(--color-ink-3)" />
+								<rect x="32" y="9" width="6" height={Math.max(4, py - 9)} fill={dirty ? 'var(--color-ink-3)' : 'var(--color-ink-2)'} />
+								{#if ry !== null}
+									<line x1="16" y1={ry} x2="54" y2={ry} stroke="var(--color-ink-3)" stroke-width="1.25" stroke-dasharray="2.5 2" />
+								{/if}
+								<line x1="14" y1={py} x2="56" y2={py} stroke="var(--color-ink)" stroke-width="2" />
+								<circle cx="56" cy={py} r="2.5" fill="var(--color-ink)" />
+							{:else if targetRows.length > 0 && isMixed}
+								{@const yLo = travelY(targetValues[0])}
+								{@const yHi = travelY(targetValues[targetValues.length - 1])}
+								<!-- Switch stem parked at top for mixed selection -->
+								<rect x="23" y="4" width="24" height="5" rx="1.5" fill="var(--color-ink-3)" />
+								<rect x="32" y="9" width="6" height="9" fill="var(--color-ink-3)" />
+								<!-- Stored press range band -->
+								<rect
+									x="24"
+									y={yLo}
+									width="22"
+									height={Math.max(2, yHi - yLo)}
+									rx="2"
+									fill="var(--color-surface-3)"
+									stroke="var(--color-ink-2)"
+									stroke-width="1"
+								/>
+								<line x1="16" y1={yLo} x2="54" y2={yLo} stroke="var(--color-ink-2)" stroke-width="1.5" />
+								<line x1="16" y1={yHi} x2="54" y2={yHi} stroke="var(--color-ink-2)" stroke-width="1.5" />
+								{#if targetReleaseValues.length > 0}
+									<line
+										x1="16"
+										y1={travelY(targetReleaseValues[0])}
+										x2="23"
+										y2={travelY(targetReleaseValues[0])}
+										stroke="var(--color-ink-3)"
+										stroke-width="1.25"
+										stroke-dasharray="2 1.5"
+									/>
+									{#if isReleaseMixed}
+										<line
+											x1="16"
+											y1={travelY(targetReleaseValues[targetReleaseValues.length - 1])}
+											x2="23"
+											y2={travelY(targetReleaseValues[targetReleaseValues.length - 1])}
+											stroke="var(--color-ink-3)"
+											stroke-width="1.25"
+											stroke-dasharray="2 1.5"
+										/>
+									{/if}
+								{/if}
+							{:else}
+								<rect x="23" y="4" width="24" height="5" rx="1.5" fill="var(--color-ink-4)" />
+								<rect x="32" y="9" width="6" height="9" fill="var(--color-ink-4)" />
+							{/if}
+
+							{#if dirty}
+								{@const dy = travelY(draftTenths)}
+								<line x1="13" y1={dy} x2="58" y2={dy} stroke="var(--color-ink)" stroke-width="1.5" stroke-dasharray="3 2" />
+								<polygon
+									points="{58},{dy - 3.5} {61.5},{dy} {58},{dy + 3.5} {54.5},{dy}"
+									fill="var(--color-surface)"
+									stroke="var(--color-ink)"
+									stroke-width="1.5"
+								/>
+							{/if}
+						</svg>
+						<dl class="travel-stats">
+							<div>
+								<dt>Press</dt>
+								<dd class="num">
+									{#if targetRows.length === 0}
+										—
+									{:else if dirty}
+										{pressRangeLabel} → {formatMm(draftTenths)}
+									{:else}
+										{pressRangeLabel}
+									{/if}
+								</dd>
+							</div>
+							<div>
+								<dt>{dirty ? 'Stored release' : 'Release'}</dt>
+								<dd class="num">{releaseLabel}</dd>
+							</div>
+							<div>
+								<dt>Range</dt>
+								<dd class="num">{formatNum(minTenths)}–{formatMm(maxTenths)}</dd>
+							</div>
+						</dl>
+					</div>
+					<p class="travel-note">Stored thresholds · not live travel</p>
+				</div>
+
 				{#if scope === 'per_key' && targetRows.length === 0}
 					<p class="note">Click keys on the diagram (or press Space/Enter) to select one or more keys.</p>
 				{/if}
@@ -692,9 +847,20 @@
 		background: var(--color-surface);
 		text-align: left;
 	}
+	.keylist button:hover {
+		border-color: var(--color-seam-2);
+	}
+	.keylist button:active {
+		background: var(--color-surface-2);
+		border-color: var(--color-ink-3);
+	}
 	.keylist button[aria-selected='true'] {
 		border-color: var(--color-select);
 		box-shadow: inset 0 0 0 1px var(--color-select);
+	}
+	.keylist button:focus-visible {
+		outline: 2px solid var(--color-select);
+		outline-offset: 2px;
 	}
 	.bname {
 		font-weight: 600;
@@ -739,8 +905,17 @@
 	.row:hover {
 		border-color: var(--color-seam-2);
 	}
+	.row:active {
+		background: var(--color-surface-2);
+		border-color: var(--color-ink-3);
+	}
 	.row[aria-pressed='true'] {
 		border-color: var(--color-select);
+		box-shadow: inset 0 0 0 1px var(--color-select);
+	}
+	.row:focus-visible {
+		outline: 2px solid var(--color-select);
+		outline-offset: 2px;
 	}
 	.mk {
 		display: grid;
@@ -849,5 +1024,69 @@
 	}
 	.actions :global(.write:has(.confirm)) {
 		flex-basis: 100%;
+	}
+	.travel-card {
+		display: grid;
+		gap: 8px;
+		padding: 12px;
+		border: var(--hair);
+		border-radius: var(--radius);
+		background: var(--color-surface);
+	}
+	.travel-head {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 8px;
+	}
+	.travel-tag {
+		padding: 1px 6px;
+		border: var(--hair);
+		border-radius: var(--radius-sm);
+		color: var(--color-ink-3);
+		font-size: 11px;
+		font-weight: 500;
+		white-space: nowrap;
+	}
+	.travel-body {
+		display: grid;
+		grid-template-columns: 88px minmax(0, 1fr);
+		align-items: center;
+		gap: 12px;
+	}
+	.travel-svg {
+		display: block;
+		flex: none;
+	}
+	.travel-axis {
+		fill: var(--color-ink-3);
+		font-family: var(--font-sans);
+		font-size: 9px;
+		font-variant-numeric: tabular-nums;
+	}
+	.travel-stats {
+		display: grid;
+		gap: 8px;
+		margin: 0;
+	}
+	.travel-stats > div {
+		display: grid;
+		gap: 1px;
+	}
+	.travel-stats dt {
+		color: var(--color-ink-3);
+		font-size: 11px;
+		font-weight: 500;
+	}
+	.travel-stats dd {
+		margin: 0;
+		color: var(--color-ink);
+		font-size: 12.5px;
+		font-weight: 600;
+	}
+	.travel-note {
+		margin: 0;
+		color: var(--color-ink-3);
+		font-size: 11px;
 	}
 </style>

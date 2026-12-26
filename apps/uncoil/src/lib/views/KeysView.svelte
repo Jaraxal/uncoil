@@ -22,7 +22,7 @@
 	import { pipe, loadDevices, errorText, experimentalBadge } from '#lib/daemon.svelte.ts';
 	import { deskSources } from '#lib/state.svelte.ts';
 	import { locked } from '#lib/checks.ts';
-	import { GEL_NAMES, KEY_GROUPS, actionName, MODIFIERS, MOUSE_BUTTONS, describeFunction, gelFor, keyTitle, parseSpec, shortLabel, toSpec, type Gel, type Mapping } from '#lib/keys.ts';
+	import { GEL_NAMES, KEY_GROUPS, actionName, MODIFIERS, MOUSE_BUTTONS, describeFunction, friendlyKeyName, gelFor, keyTitle, parseSpec, searchAliasesFor, shortLabel, toSpec, type Gel, type Mapping } from '#lib/keys.ts';
 	import { ms } from '#lib/motion.ts';
 	import type { Capabilities, Config, DeskDevice, FeatureCheck, KeyMapping, ProfileInfo, WriteResult } from '#lib/types.ts';
 
@@ -240,7 +240,7 @@
 				sub: gel ? shortLabel(k.function, deviceId) : undefined,
 				gel: gel ?? undefined,
 				changed: userChanged,
-				label: `${legendFor(s.name) || 'Space'}: ${k.description}${userChanged ? ' (changed)' : ''}`
+				label: `${friendlyKeyName(s.name)}: ${action(k)}${userChanged ? ' (changed)' : ''}`
 			});
 		}
 		return m;
@@ -253,8 +253,13 @@
 		const led = ledById.get(k.key);
 		return led ? legendFor(led) || 'Space' : keyTitle(k.name);
 	};
+	const keyHeading = (k: KeyMapping) => {
+		const led = ledById.get(k.key);
+		return led ? friendlyKeyName(led) : keyTitle(k.name);
+	};
 
 	// ---- editor -------------------------------------------------------------------------------------
+	const pickerId = $props.id();
 	let draft = $state<Mapping>({ type: 'off' });
 	$effect(() => {
 		if (selected) draft = parseSpec(selected.function);
@@ -262,28 +267,147 @@
 	const draftSpec = $derived(toSpec(draft));
 	const dirty = $derived(!!selected && draft.type !== 'other' && draftSpec !== selected.function);
 
-	type Option = { spec: string; label: string; group: string };
-	const OPTIONS: Option[] = [
-		{ spec: 'key PRINT_SCREEN', label: 'Print screen', group: 'Common' },
-		{ spec: 'key MUTE', label: 'Mute', group: 'Common' },
-		{ spec: 'key VOLUME_UP', label: 'Volume up', group: 'Common' },
-		{ spec: 'key VOLUME_DOWN', label: 'Volume down', group: 'Common' },
-		{ spec: 'off', label: 'Do nothing', group: 'Common' },
-		...MOUSE_BUTTONS.map((b) => ({ spec: `button ${b.value}`, label: b.label, group: 'Mouse' })),
-		...KEY_GROUPS.flatMap((g) => g.keys.map((k) => ({ spec: `key ${k}`, label: describeFunction(`key ${k}`), group: g.label })))
-	];
+	type Option = { spec: string; label: string; group: string; aliases: string[] };
+	const OPTIONS: Option[] = (() => {
+		const seen = new Set<string>();
+		const out: Option[] = [];
+		const add = (spec: string, label: string, group: string, extraAliases: string[] = []) => {
+			if (seen.has(spec)) return;
+			seen.add(spec);
+			const aliases = [...new Set([...searchAliasesFor(spec), ...extraAliases])];
+			out.push({ spec, label, group, aliases });
+		};
+		add('key PRINT_SCREEN', 'Print screen', 'Common');
+		add('key MUTE', 'Mute', 'Common');
+		add('key VOLUME_UP', 'Volume up', 'Common');
+		add('key VOLUME_DOWN', 'Volume down', 'Common');
+		add('off', 'Do nothing', 'Common');
+		for (const m of MODIFIERS) add(`key +${m.spec}`, m.fullLabel, 'Modifiers', m.aliases);
+		for (const b of MOUSE_BUTTONS) add(`button ${b.value}`, b.label, 'Mouse');
+		for (const g of KEY_GROUPS) {
+			for (const k of g.keys) {
+				const spec = `key ${k}`;
+				const group = g.label === 'Media' && k === 'POWER' ? 'System' : g.label;
+				add(spec, describeFunction(spec), group);
+			}
+		}
+		return out;
+	})();
 	let query = $state('');
 	const filtered = $derived.by(() => {
 		const q = query.trim().toLowerCase();
-		const list = q ? OPTIONS.filter((o) => o.label.toLowerCase().includes(q) || o.spec.toLowerCase().includes(q)) : OPTIONS;
+		const list = q
+			? OPTIONS.filter(
+					(o) =>
+						o.label.toLowerCase().includes(q) ||
+						o.spec.toLowerCase().includes(q) ||
+						o.aliases.some((a) => a.includes(q))
+				)
+			: OPTIONS;
 		const groups = new Map<string, Option[]>();
 		for (const o of list) groups.set(o.group, [...(groups.get(o.group) ?? []), o]);
 		return [...groups];
 	});
-	const draftBase = $derived(draft.type === 'key' ? `key ${draft.key}` : toSpec(draft));
+	const flatOptions = $derived(filtered.flatMap(([, opts]) => opts));
+	const flatIndexBySpec = $derived(new Map(flatOptions.map((o, i) => [o.spec, i])));
+	let activeIndex = $state(-1);
+	let optionEls: (HTMLButtonElement | undefined)[] = [];
+	let searchEl: HTMLInputElement | undefined = $state();
+
+	$effect(() => {
+		void selectedId;
+		const q = query.trim();
+		activeIndex = q && flatOptions.length > 0 ? 0 : -1;
+	});
+
+	function moveActive(next: number, focusOption = false) {
+		const n = flatOptions.length;
+		if (!n) {
+			activeIndex = -1;
+			return;
+		}
+		const idx = ((next % n) + n) % n;
+		activeIndex = idx;
+		const el = optionEls[idx];
+		el?.scrollIntoView({ block: 'nearest' });
+		if (focusOption) el?.focus();
+	}
+
+	function onSearchKeydown(e: KeyboardEvent) {
+		switch (e.key) {
+			case 'ArrowDown':
+				e.preventDefault();
+				moveActive(activeIndex < 0 ? 0 : activeIndex + 1);
+				break;
+			case 'ArrowUp':
+				e.preventDefault();
+				moveActive(activeIndex <= 0 ? flatOptions.length - 1 : activeIndex - 1);
+				break;
+			case 'Enter':
+				if (activeIndex >= 0 && flatOptions[activeIndex]) {
+					e.preventDefault();
+					choose(flatOptions[activeIndex].spec);
+				}
+				break;
+			case 'Escape':
+				if (query) {
+					e.preventDefault();
+					query = '';
+					activeIndex = -1;
+				} else if (activeIndex >= 0) {
+					e.preventDefault();
+					activeIndex = -1;
+				}
+				break;
+		}
+	}
+
+	function onOptionKeydown(e: KeyboardEvent, idx: number) {
+		switch (e.key) {
+			case 'ArrowDown':
+				e.preventDefault();
+				moveActive(idx + 1, true);
+				break;
+			case 'ArrowUp':
+				e.preventDefault();
+				moveActive(idx - 1, true);
+				break;
+			case 'Home':
+				e.preventDefault();
+				moveActive(0, true);
+				break;
+			case 'End':
+				e.preventDefault();
+				moveActive(flatOptions.length - 1, true);
+				break;
+			case 'Enter':
+				e.preventDefault();
+				if (flatOptions[idx]) choose(flatOptions[idx].spec);
+				break;
+			case 'Escape':
+				e.preventDefault();
+				activeIndex = -1;
+				searchEl?.focus();
+				break;
+		}
+	}
+
+	const draftBase = $derived(
+		draft.type === 'key' && draft.key === 'NONE' && draft.mods.length === 1
+			? `key +${draft.mods[0]}`
+			: draft.type === 'key'
+				? `key ${draft.key}`
+				: toSpec(draft)
+	);
 	function choose(spec: string) {
 		const m = parseSpec(spec);
-		draft = m.type === 'key' && draft.type === 'key' ? { ...m, mods: draft.mods } : m;
+		if (m.type === 'key' && m.key === 'NONE') {
+			draft = m;
+		} else if (m.type === 'key' && draft.type === 'key' && draft.key !== 'NONE') {
+			draft = { ...m, mods: draft.mods };
+		} else {
+			draft = m;
+		}
 	}
 	function toggleMod(spec: string) {
 		if (draft.type !== 'key') return;
@@ -313,7 +437,7 @@
 					: ''
 	);
 	const targetLabel = $derived(
-		selected ? `${layer === 'hypershift' ? (isMouse ? 'Hypershift + ' : 'Fn + ') : ''}${keyName(selected)}` : ''
+		selected ? `${layer === 'hypershift' ? (isMouse ? 'Hypershift + ' : 'Fn + ') : ''}${keyHeading(selected)}` : ''
 	);
 	const resetTargetLabel = $derived(
 		!selected
@@ -484,13 +608,38 @@
 						<fieldset class="edit" disabled={isLocked || loading || busy || selectedProfile === null}>
 						<div class="search">
 							<Search size={14} />
-							<input class="input" type="search" placeholder="Search keys and actions" aria-label="Search keys and actions" autocomplete="off" bind:value={query} />
+							<input
+								bind:this={searchEl}
+								class="input"
+								type="search"
+								role="combobox"
+								aria-autocomplete="list"
+								aria-expanded={flatOptions.length > 0}
+								aria-controls="{pickerId}-list"
+								aria-activedescendant={activeIndex >= 0 && flatOptions[activeIndex] ? `${pickerId}-opt-${activeIndex}` : undefined}
+								placeholder="Search keys and actions"
+								aria-label="Search keys and actions"
+								autocomplete="off"
+								bind:value={query}
+								onkeydown={onSearchKeydown}
+							/>
 						</div>
-						<div class="options" role="listbox" aria-label="Change to">
+						<div id="{pickerId}-list" class="options" role="listbox" aria-label="Change to">
 							{#each filtered as [group, opts] (group)}
 								<p class="group">{group}</p>
 								{#each opts as o (o.spec)}
-									<button type="button" role="option" aria-selected={o.spec === draftBase} onclick={() => choose(o.spec)}>
+									{@const idx = flatIndexBySpec.get(o.spec) ?? -1}
+									<button
+										id="{pickerId}-opt-{idx}"
+										bind:this={optionEls[idx]}
+										type="button"
+										role="option"
+										class:active={idx === activeIndex}
+										aria-selected={o.spec === draftBase}
+										onmouseenter={() => (activeIndex = idx)}
+										onkeydown={(e) => onOptionKeydown(e, idx)}
+										onclick={() => choose(o.spec)}
+									>
 										{o.label}{#if o.spec === selected.function}<span class="cur">current</span>{/if}
 									</button>
 								{/each}
@@ -504,12 +653,19 @@
 								<p class="label">Hold together with</p>
 								<div class="mods" role="group" aria-label="Hold together with">
 									{#each MODIFIERS as m (m.spec)}
-										<button type="button" class="mod" aria-pressed={draft.mods.includes(m.spec)} onclick={() => toggleMod(m.spec)}>{m.label}</button>
+										<button
+											type="button"
+											class="mod"
+											title={m.fullLabel}
+											aria-label={m.fullLabel}
+											aria-pressed={draft.mods.includes(m.spec)}
+											onclick={() => toggleMod(m.spec)}
+										>{m.label}</button>
 									{/each}
 								</div>
 							</div>
 						{:else if draft.type === 'other'}
-							<p class="note">This key uses a kind of action uncoil can't edit yet (macro, DPI, profile or a Synapse-only key). Pick something above to replace it.</p>
+							<p class="note">This key uses a kind of action uncoil can't edit yet (macro, DPI, profile or a custom firmware action). Pick something above to replace it.</p>
 						{/if}
 						</fieldset>
 
@@ -635,9 +791,17 @@
 	.buttons button:hover {
 		border-color: var(--color-seam-2);
 	}
+	.buttons button:active {
+		background: var(--color-surface-2);
+		border-color: var(--color-ink-3);
+	}
 	.buttons button[aria-selected='true'] {
 		border-color: var(--color-select);
 		box-shadow: inset 0 0 0 1px var(--color-select);
+	}
+	.buttons button:focus-visible {
+		outline: 2px solid var(--color-select);
+		outline-offset: 2px;
 	}
 	.keylist-wrap {
 		display: grid;
@@ -695,8 +859,17 @@
 	.row:hover {
 		border-color: var(--color-seam-2);
 	}
+	.row:active {
+		background: var(--color-surface-2);
+		border-color: var(--color-ink-3);
+	}
 	.row[aria-pressed='true'] {
 		border-color: var(--color-select);
+		box-shadow: inset 0 0 0 1px var(--color-select);
+	}
+	.row:focus-visible {
+		outline: 2px solid var(--color-select);
+		outline-offset: 2px;
 	}
 	.mk {
 		display: grid;
@@ -798,20 +971,33 @@
 		justify-content: space-between;
 		height: 30px;
 		padding: 0 8px;
-		border: 0;
+		border: 1px solid transparent;
 		border-radius: var(--radius-sm);
 		background: none;
 		color: var(--color-ink-2);
 		text-align: left;
 	}
-	.options button:hover {
+	.options button:hover,
+	.options button.active {
 		background: var(--color-surface-2);
 		color: var(--color-ink);
 	}
+	.options button.active {
+		border-color: var(--color-seam-2);
+	}
+	.options button:active {
+		background: var(--color-surface-3);
+		border-color: var(--color-ink-3);
+	}
 	.options button[aria-selected='true'] {
 		background: var(--color-surface-2);
+		border-color: var(--color-select);
 		color: var(--color-ink);
 		font-weight: 600;
+	}
+	.options button:focus-visible {
+		outline: 2px solid var(--color-select);
+		outline-offset: -2px;
 	}
 	.cur {
 		color: var(--color-ink-3);
@@ -832,22 +1018,36 @@
 	}
 	.mod {
 		height: 30px;
+		padding: 0 4px;
 		border: var(--hair-strong);
 		border-radius: var(--radius);
 		background: none;
 		color: var(--color-ink-2);
+		font-size: 12px;
 		font-weight: 500;
+		white-space: nowrap;
 		transition:
 			background-color var(--t-mid) var(--ease),
+			border-color var(--t-mid) var(--ease),
 			color var(--t-mid) var(--ease);
 	}
 	.mod:hover {
+		border-color: var(--color-ink-4);
+		background: var(--color-surface-2);
 		color: var(--color-ink);
+	}
+	.mod:active {
+		border-color: var(--color-ink-3);
+		background: var(--color-surface-3);
 	}
 	.mod[aria-pressed='true'] {
 		border-color: var(--color-ink);
 		background: var(--color-ink);
 		color: var(--color-ground);
+	}
+	.mod:focus-visible {
+		outline: 2px solid var(--color-select);
+		outline-offset: 2px;
 	}
 	.actions {
 		display: flex;

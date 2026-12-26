@@ -2,8 +2,9 @@
 // engine (or the mock), and simulated inputs so reactive, ripple and audio effects can be previewed.
 import { getDesk, previewFrame } from './api';
 import { kindsNeeding } from './effects';
-import { reducedMotion } from './motion';
+import { onReducedMotionChange, reducedMotion } from './motion';
 import { deskSources } from './state.svelte';
+import { STILL } from './ticker';
 import type { Config, DeskDevice, Effect, PreviewPress } from './types';
 
 const usesKind = (e: Effect, kinds: string[]): boolean => (e.kind === 'studio' ? e.layers.some((l) => l.enabled && kinds.includes(l.effect.kind)) : kinds.includes(e.kind));
@@ -18,7 +19,7 @@ export function createPreview(getConfig: () => Config) {
 		/** Simulate typing on random keys for reactive / ripple previews. */
 		simulateTyping: true
 	});
-	let clock = 6;
+	let clock = STILL;
 	let lastNow = performance.now();
 	let presses: PreviewPress[] = [];
 	let nextSim = 0;
@@ -110,9 +111,15 @@ export function createPreview(getConfig: () => Config) {
 		};
 		tick();
 		const id = setInterval(tick, 40);
+		const stopMotion = onReducedMotionChange((reduced) => {
+			state.paused = reduced;
+			lastNow = performance.now();
+			changes++;
+		});
 		return () => {
 			alive = false;
 			clearInterval(id);
+			stopMotion();
 		};
 	}
 

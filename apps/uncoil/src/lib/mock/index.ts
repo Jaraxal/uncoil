@@ -12,7 +12,7 @@ import { defaultConfig } from './config';
 import { PROGRAMS } from './programs';
 
 let stored: Config | null = null;
-let appSettings: AppSettings = { close_to_tray: false, start_in_tray: false, battery_notifications: true, battery_threshold: 20 };
+let appSettings: AppSettings = { close_to_tray: false, start_in_tray: false, battery_notifications: true, battery_threshold: 20, theme: 'system' };
 
 const param = (name: string) => (typeof location !== 'undefined' ? new URLSearchParams(location.search).get(name) : null);
 

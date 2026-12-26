@@ -125,6 +125,60 @@ pub fn open_window<R: Runtime>(app: &AppHandle<R>) {
     }
 }
 
+#[cfg(any(target_os = "macos", test))]
+const TEMPLATE_ICON_SIZE: u32 = 32;
+
+#[cfg(any(target_os = "macos", test))]
+struct Arc270 {
+    cx: f32,
+    cy: f32,
+    r: f32,
+    ex_x: f32,
+    ex_y: f32,
+    p1: (f32, f32),
+    p2: (f32, f32),
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn arc_distance(px: f32, py: f32, arc: &Arc270) -> f32 {
+    let dx = px - arc.cx;
+    let dy = py - arc.cy;
+    if dx * arc.ex_x > 0.0 && dy * arc.ex_y > 0.0 {
+        (px - arc.p1.0).hypot(py - arc.p1.1).min((px - arc.p2.0).hypot(py - arc.p2.1))
+    } else {
+        (dx.hypot(dy) - arc.r).abs()
+    }
+}
+
+/// Monochrome black+alpha template icon matching the brand spiral mark
+/// (`M12 12 a2 2 0 1 1 2-2 a4 4 0 1 1 -4-4 a6 6 0 1 1 -6 6 a8 8 0 1 1 8 8`).
+#[cfg(any(target_os = "macos", test))]
+fn macos_template_icon() -> tauri::image::Image<'static> {
+    const ARCS: [Arc270; 4] = [
+        Arc270 { cx: 12.0, cy: 10.0, r: 2.0, ex_x: 1.0, ex_y: 1.0, p1: (12.0, 12.0), p2: (14.0, 10.0) },
+        Arc270 { cx: 10.0, cy: 10.0, r: 4.0, ex_x: 1.0, ex_y: -1.0, p1: (14.0, 10.0), p2: (10.0, 6.0) },
+        Arc270 { cx: 10.0, cy: 12.0, r: 6.0, ex_x: -1.0, ex_y: -1.0, p1: (10.0, 6.0), p2: (4.0, 12.0) },
+        Arc270 { cx: 12.0, cy: 12.0, r: 8.0, ex_x: -1.0, ex_y: 1.0, p1: (4.0, 12.0), p2: (12.0, 20.0) },
+    ];
+    let size = TEMPLATE_ICON_SIZE as usize;
+    let mut rgba = Vec::with_capacity(size * size * 4);
+    let view_min = 2.0_f32;
+    let view_span = 20.0_f32;
+    let step = view_span / TEMPLATE_ICON_SIZE as f32;
+    let half_w = 0.95_f32;
+
+    for y in 0..size {
+        let py = view_min + (y as f32 + 0.5) * step;
+        for x in 0..size {
+            let px = view_min + (x as f32 + 0.5) * step;
+            let dist = ARCS.iter().map(|arc| arc_distance(px, py, arc)).fold(f32::INFINITY, f32::min);
+            let alpha = (((half_w + 0.5 * step) - dist) / step).clamp(0.0, 1.0);
+            rgba.extend_from_slice(&[0, 0, 0, (alpha * 255.0).round() as u8]);
+        }
+    }
+    tauri::image::Image::new_owned(rgba, TEMPLATE_ICON_SIZE, TEMPLATE_ICON_SIZE)
+}
+
 pub fn create<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     let effect = Config::load_reporting().0.effect;
     let current = kind_of(&effect).unwrap_or_default();
@@ -151,6 +205,11 @@ pub fn create<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
             TrayIconEvent::Enter { .. } => refresh(tray.app_handle()),
             _ => {}
         });
+    #[cfg(target_os = "macos")]
+    {
+        builder = builder.icon_templated(macos_template_icon());
+    }
+    #[cfg(not(target_os = "macos"))]
     if let Some(icon) = app.default_window_icon() {
         builder = builder.icon(icon.clone());
     }
@@ -194,5 +253,22 @@ mod tests {
         let custom: Effect = serde_json::from_str(r#"{"kind":"static","color":[1,2,3]}"#).unwrap();
         state.remember(&custom);
         assert_eq!(state.remembered.lock().unwrap().get("static"), Some(&custom));
+    }
+
+    #[test]
+    fn macos_template_icon_is_monochrome_and_non_empty() {
+        let icon = macos_template_icon();
+        let size = TEMPLATE_ICON_SIZE as usize;
+        assert_eq!(icon.width(), TEMPLATE_ICON_SIZE);
+        assert_eq!(icon.height(), TEMPLATE_ICON_SIZE);
+        let px = icon.rgba();
+        assert_eq!(px.len(), size * size * 4);
+        assert!((0..px.len()).step_by(4).all(|i| px[i] == 0 && px[i + 1] == 0 && px[i + 2] == 0));
+        let alpha_at = |x: usize, y: usize| px[(y * size + x) * 4 + 3];
+        assert_eq!(alpha_at(0, 0), 0);
+        assert_eq!(alpha_at(size - 1, 0), 0);
+        assert_eq!(alpha_at(0, size - 1), 0);
+        assert_eq!(alpha_at(size - 1, size - 1), 0);
+        assert!((0..px.len()).step_by(4).any(|i| px[i + 3] == 255));
     }
 }

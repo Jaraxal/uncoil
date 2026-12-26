@@ -444,6 +444,9 @@ export interface DeviceDetails {
 	variant: string | null;
 }
 
+/** Appearance override for the app window. */
+export type Theme = 'system' | 'light' | 'dark';
+
 /** The app's own preferences (src-tauri `AppSettings`, `%APPDATA%\uncoil\app.json`), not the engine's config. */
 export interface AppSettings {
 	/** Closing the window hides it to the tray instead of quitting. */
@@ -453,4 +456,6 @@ export interface AppSettings {
 	battery_notifications: boolean;
 	/** Percent; a second warning comes at 10 %. */
 	battery_threshold: number;
+	/** Window appearance override; missing on older files means `system`. */
+	theme?: Theme;
 }

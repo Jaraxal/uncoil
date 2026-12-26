@@ -14,7 +14,7 @@
 	// Away devices are dimmed. It is a canvas: Ctrl/Cmd+wheel (or pinch) zooms, dragging empty space pans, and with Arrange on
 	// (when `onmove` is given) dragging a device moves it, so the effects cross the desk the way it really is.
 	import { tick, untrack } from 'svelte';
-	import { Maximize, Minus, Move, Plus, RotateCcw } from '@lucide/svelte';
+	import { Maximize, Minus, Move, Pause, Play, Plus, RotateCcw } from '@lucide/svelte';
 	import Keyboard from './Keyboard.svelte';
 	import MouseArt from './MouseArt.svelte';
 	import MatArt from './MatArt.svelte';
@@ -49,8 +49,11 @@
 		onmove?: (ids: string[], dx: number, dy: number) => void;
 		/** Arrange: put every device back where uncoil places it. */
 		onreset?: () => void;
+		/** Optional play/pause state & toggle rendered in the desk toolbar. */
+		paused?: boolean;
+		onpause?: () => void;
 	}
-	let { desk, colors, away = new Set(), marked, chosen, onpick, ondevice, pickLabel, onmove, onreset }: Props = $props();
+	let { desk, colors, away = new Set(), marked, chosen, onpick, ondevice, pickLabel, onmove, onreset, paused = false, onpause }: Props = $props();
 
 	let fitEl: HTMLDivElement | undefined = $state();
 	let deskEl: HTMLDivElement | undefined = $state();
@@ -397,6 +400,17 @@
 		</div>
 
 		<div class="tools" role="toolbar" aria-label="Desk view">
+			{#if onpause}
+				<button
+					type="button"
+					class="tool"
+					aria-pressed={paused}
+					onclick={onpause}
+					title={paused ? 'Play live lighting preview' : 'Pause live lighting preview'}
+				>
+					{#if paused}<Play size={14} />Play{:else}<Pause size={14} />Pause{/if}
+				</button>
+			{/if}
 			{#if onmove}
 				<button type="button" class="tool" class:on={arranging} aria-pressed={arranging} onclick={() => (arranging = !arranging)} title="Move devices to where they sit on your desk; the effects follow">
 					<Move size={14} />{arranging ? 'Done' : 'Arrange'}
@@ -561,11 +575,15 @@
 		gap: 6px;
 		height: 28px;
 		padding: 0 10px;
+		border: 1px solid transparent;
 		border-radius: var(--radius-sm);
+		background: transparent;
 		font-size: 12px;
 		font-weight: 600;
 		color: var(--color-ink);
-		transition: background-color var(--t-fast) var(--ease);
+		transition:
+			background-color var(--t-fast) var(--ease),
+			border-color var(--t-fast) var(--ease);
 	}
 	.tool.icon {
 		width: 28px;
@@ -574,13 +592,24 @@
 	}
 	.tool:hover:not(:disabled) {
 		background: var(--color-surface-2);
+		border-color: var(--color-seam);
+	}
+	.tool:active:not(:disabled) {
+		background: var(--color-surface-3);
+		border-color: var(--color-ink-3);
 	}
 	.tool:disabled {
 		opacity: 0.4;
 	}
 	.tool.on {
+		border-color: var(--color-ink);
 		background: var(--color-ink);
 		color: var(--color-ground);
+	}
+	.tool.on:hover:not(:disabled) {
+		background: var(--color-ink);
+		border-color: var(--color-ink);
+		opacity: 0.88;
 	}
 	.tool:focus-visible {
 		outline: 2px solid var(--color-select);
