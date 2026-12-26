@@ -144,6 +144,7 @@
 					p = pInfo.ids[0];
 				} else if (pInfo.ids.length > 1) {
 					selectedProfile = null;
+					profilesFresh = true;
 					profileNeeded = true;
 					return;
 				} else {

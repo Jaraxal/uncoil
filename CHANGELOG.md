@@ -14,7 +14,7 @@ may change config and device-file formats; such changes are called out under **C
   snapshots with key-repeat guards and disconnect cancellation (clearing capabilities while preserving dimmed
   workspace continuity), keep the earliest pre-uncoil keymap journal backup across interrupted writes, refuse
   unsafe Fn-layer factory fallbacks on reset, report `!r.verified` read-back mismatches honestly, prevent
-  autosave error loops, conflict races, and dropped edits on close/Quit, and validate finite `f32` values in
+  autosave error loops, conflict races, and dropped edits on window close and tray/Cmd+Q Quit, and validate finite `f32` values in
   `Config::save` so non-finite numbers cannot corrupt `config.json`.
 - **Huntsman V3 Pro Low-profile TKL 8KHz (`0x02E6`) actuation ceiling.** Live typing tests on firmware
   `1.01` across `1.0u–6.25u` keys (including stabilized `Right Shift` and `Space`) showed `0.1–2.7 mm`

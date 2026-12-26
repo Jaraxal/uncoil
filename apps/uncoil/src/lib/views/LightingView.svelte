@@ -71,6 +71,7 @@
 	import { moveOnDesk, resetDesk } from '#lib/desk.ts';
 	import {
 		baseOf,
+		canEnsureZone,
 		createEditableEffect,
 		disconnectedDeviceLabel,
 		dropZone,
@@ -183,6 +184,19 @@
 	const current = $derived<LayerEffect | null>(shared && !shared.mixed ? shared.effect : null);
 	const targetKey = $derived(target.kind === 'devices' ? `devices:${[...target.ids].toSorted().join(',')}` : target.kind);
 	const customZone = $derived(zoned && hasCustomZone(config, target));
+	let zoneLimitNote = $state<string | null>(null);
+	$effect(() => {
+		void targetKey;
+		zoneLimitNote = null;
+	});
+	function canEditTarget(t: Target = target): boolean {
+		if (t.kind === 'desk' || canEnsureZone(config, t)) {
+			zoneLimitNote = null;
+			return true;
+		}
+		zoneLimitNote = 'Maximum of 64 layers reached. Open Studio to remove or combine layers first.';
+		return false;
+	}
 
 	const effectPropGroup = (prop: string) =>
 		prop === 'palette' || prop === 'color' ? 'color' : prop === 'background' || prop === 'background_color' ? 'background' : prop;
@@ -196,7 +210,8 @@
 		(prop) => {
 			replacedStudio = false;
 			recordConfigChange(`lighting:${targetKey}:${effectPropGroup(prop)}`);
-		}
+		},
+		() => canEditTarget()
 	);
 
 	// Breakdown for the mixed-effects panel: readable without colour via label + effect name.
@@ -233,6 +248,7 @@
 			return;
 		}
 		if (shared && !shared.mixed && shared.effect.kind === kind) return;
+		if (!canEditTarget()) return;
 		replacedStudio = false;
 		recordConfigChange();
 		if (shared && !shared.mixed) {
@@ -263,6 +279,7 @@
 		const existing = zoneFor(config, { kind: 'lights' });
 		const curLights = existing ? lightsOf(existing.mask) : [];
 		if (hasLight({ kind: 'lights', lights: curLights }, light) === add) return;
+		if (!canEditTarget({ kind: 'lights' })) return;
 		if (phase === 'start' || !dragCheckpointed) {
 			replacedStudio = false;
 			recordConfigChange('lighting:pick-lights');
@@ -276,6 +293,7 @@
 		const existing = zoneFor(config, { kind: 'lights' });
 		const curLights = existing ? lightsOf(existing.mask) : [];
 		const add = !hasLight({ kind: 'lights', lights: curLights }, light);
+		if (!canEditTarget({ kind: 'lights' })) return;
 		replacedStudio = false;
 		recordConfigChange();
 		const z = ensureZoneForEdit(config, { kind: 'lights' }, name);
@@ -289,6 +307,7 @@
 		if (mode === 'replace') {
 			if (!lights.length && !curLights.length) return;
 			if (sameLights(curLights, lights)) return;
+			if (!canEditTarget({ kind: 'lights' })) return;
 			replacedStudio = false;
 			recordConfigChange();
 			const z = ensureZoneForEdit(config, { kind: 'lights' }, name);
@@ -299,6 +318,7 @@
 		if (!lights.length) return;
 		const nextMask = paintMany(curMask, lights, mode === 'add');
 		if (sameLights(curLights, lightsOf(nextMask))) return;
+		if (!canEditTarget({ kind: 'lights' })) return;
 		replacedStudio = false;
 		recordConfigChange();
 		const z = ensureZoneForEdit(config, { kind: 'lights' }, name);
@@ -308,6 +328,7 @@
 	function applyPreset(presetId: KeyGroupPresetId) {
 		const lights = lightsForPreset(preview.state.desk, presetId);
 		if (!lights.length) return;
+		if (!canEditTarget({ kind: 'lights' })) return;
 		replacedStudio = false;
 		recordConfigChange();
 		const z = ensureZoneForEdit(config, { kind: 'lights' }, name);
@@ -320,6 +341,7 @@
 		const curMask: Mask = existing ? existing.mask : { kind: 'lights', lights: [] };
 		const next = invertLights(curMask, preview.state.desk);
 		if (sameLights(lightsOf(curMask), lightsOf(next))) return;
+		if (!canEditTarget({ kind: 'lights' })) return;
 		replacedStudio = false;
 		recordConfigChange();
 		const z = ensureZoneForEdit(config, { kind: 'lights' }, name);
@@ -484,6 +506,7 @@
 			(next === null && wheelCenter === null) ||
 			(next !== null && wheelCenter !== null && next[0] === wheelCenter[0] && next[1] === wheelCenter[1]);
 		if (sameCenter) return;
+		if (!canEditTarget()) return;
 		replacedStudio = false;
 		recordConfigChange('wheel-center');
 		const dest = target.kind === 'desk' ? baseOf(config) : ensureZoneForEdit(config, target, name)?.effect;
@@ -740,18 +763,28 @@
 
 	function exportScene(scene: LightingScene) {
 		closeSceneMenu();
+		const json = exportScenesJson([scene]);
+		if (new TextEncoder().encode(json).length > MAX_IMPORT_BYTES) {
+			sceneNotice = { warn: true, text: 'This scene exceeds the 16 MB export/import limit.' };
+			return;
+		}
 		const slug =
 			scene.name
 				.toLowerCase()
 				.replace(/[^a-z0-9]+/g, '-')
 				.replace(/^-+|-+$/g, '')
 				.slice(0, 48) || 'scene';
-		triggerDownload(`${slug}.json`, exportScenesJson([scene]));
+		triggerDownload(`${slug}.json`, json);
 	}
 
 	function exportAllScenes() {
 		if (!scenes.length) return;
-		triggerDownload('uncoil-scenes.json', exportScenesJson(scenes));
+		const json = exportScenesJson(scenes);
+		if (new TextEncoder().encode(json).length > MAX_IMPORT_BYTES) {
+			sceneNotice = { warn: true, text: 'Export exceeds the 16 MB import limit. Export scenes individually instead.' };
+			return;
+		}
+		triggerDownload('uncoil-scenes.json', json);
 	}
 
 	function openImportForm() {
@@ -1243,6 +1276,9 @@
 	{#snippet panel()}
 		{#key panelKey}
 			<div class="settings" in:fade={{ duration: ms(160) }}>
+				{#if zoneLimitNote}
+					<p class="note" role="status">{zoneLimitNote}</p>
+				{/if}
 				{#if !zoned}
 					<h2 class="section-title">Studio</h2>
 					<p class="note">Your desk is running a layered Studio composition{config.effect.kind === 'studio' ? ` with ${config.effect.layers.length} ${config.effect.layers.length === 1 ? 'layer' : 'layers'}` : ''}. Pick an effect on the left to replace it, or keep editing it.</p>

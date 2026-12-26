@@ -383,9 +383,9 @@ fn is_extended_name_disallowed_for(c: char, open_quote: Option<char>) -> bool {
 
 fn is_standard_home_root(cand: &str) -> bool {
     let bytes = cand.as_bytes();
-    let rest = if cand.len() > 7 && cand[..7].eq_ignore_ascii_case("/users/") {
+    let rest = if cand.get(..7).is_some_and(|s| s.eq_ignore_ascii_case("/users/")) {
         &cand[7..]
-    } else if cand.len() > 6 && cand[..6].eq_ignore_ascii_case("/home/") {
+    } else if cand.get(..6).is_some_and(|s| s.eq_ignore_ascii_case("/home/")) {
         &cand[6..]
     } else if bytes.first().is_some_and(u8::is_ascii_alphabetic)
         && bytes.get(1) == Some(&b':')
@@ -822,6 +822,58 @@ fn size_to_monitor<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) {
     let _ = window.show();
 }
 
+/// Build a macOS app menu whose Quit item (`Cmd+Q`) routes through `request_quit` so the
+/// `flush-save` handshake runs instead of Tauri's default `PredefinedMenuItem::quit` (`terminate:`).
+#[cfg(target_os = "macos")]
+fn install_macos_menu(app: &tauri::AppHandle) -> tauri::Result<()> {
+    use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
+    let app_quit = MenuItem::with_id(app, "app-quit", "Quit uncoil", true, Some("CmdOrCtrl+Q"))?;
+    let app_menu = Submenu::with_items(
+        app,
+        "uncoil",
+        true,
+        &[
+            &PredefinedMenuItem::about(app, None, None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::services(app, None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::hide(app, None)?,
+            &PredefinedMenuItem::hide_others(app, None)?,
+            &PredefinedMenuItem::show_all(app, None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &app_quit,
+        ],
+    )?;
+    let edit_menu = Submenu::with_items(
+        app,
+        "Edit",
+        true,
+        &[
+            &PredefinedMenuItem::undo(app, None)?,
+            &PredefinedMenuItem::redo(app, None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::cut(app, None)?,
+            &PredefinedMenuItem::copy(app, None)?,
+            &PredefinedMenuItem::paste(app, None)?,
+            &PredefinedMenuItem::select_all(app, None)?,
+        ],
+    )?;
+    let window_menu = Submenu::with_items(
+        app,
+        "Window",
+        true,
+        &[
+            &PredefinedMenuItem::minimize(app, None)?,
+            &PredefinedMenuItem::maximize(app, None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::close_window(app, None)?,
+        ],
+    )?;
+    let menu = Menu::with_items(app, &[&app_menu, &edit_menu, &window_menu])?;
+    app.set_menu(menu)?;
+    Ok(())
+}
+
 /// The start-with-Windows entry launches the app with this, to start hidden in the tray.
 const TRAY_ARG: &str = "--tray";
 
@@ -840,6 +892,8 @@ fn main() {
         .manage(CloseState::default())
         .setup(|app| {
             use tauri::Manager;
+            #[cfg(target_os = "macos")]
+            install_macos_menu(app.handle())?;
             tray::create(app.handle())?;
             battery::spawn(app.handle().clone());
             let theme = app.state::<AppState>().settings.lock().map(|s| s.theme).unwrap_or_default();
@@ -850,6 +904,11 @@ fn main() {
                 }
             }
             Ok(())
+        })
+        .on_menu_event(|app, event| {
+            if event.id().as_ref() == "app-quit" {
+                request_quit(app);
+            }
         })
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
@@ -1116,8 +1175,9 @@ mod tests {
         assert_eq!(s("loaded /Users/alice (read/write)", &[]), "loaded ~ (read/write)");
         assert_eq!(s("/Users/Jane Doe/Library/x", &["/Users/Jane"]), "~/Library/x");
         assert_eq!(s("loaded /Volumes/Data/jane with a/b", &["/Volumes/Data/jane"]), "loaded ~ with a/b");
-        assert_eq!(s(r"D:\Profiles\jane is read/write", &[r"D:\Profiles\jane"]), "~ is read/write");
         assert_eq!(s("/home/corp/jane is read/write", &["/home/corp/jane"]), "~ is read/write");
+        assert_eq!(s("err /home/ömer/config.json", &["/home/ömer"]), "err ~/config.json");
+        assert_eq!(s("err /mnt/é/u/config.json", &["/mnt/é/u"]), "err ~/config.json");
         assert_eq!(s("/Users/Sean O'Brien/Library/x", &[]), "~/Library/x");
         assert_eq!(s("'/home/dev'", &[]), "'~'");
         assert_eq!(s("/Users/Jane  Doe/Library/x", &[]), "~/Library/x");

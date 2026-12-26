@@ -100,6 +100,7 @@
 					targetProfile = pInfo.ids[0];
 				} else if (pInfo.ids.length > 1) {
 					profileNeeded = true;
+					profilesFresh = true;
 					dumpFresh = false;
 					selectedProfile = null;
 					picked = false;

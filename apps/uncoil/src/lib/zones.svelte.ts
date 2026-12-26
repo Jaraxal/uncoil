@@ -121,6 +121,17 @@ function stripDevicesFromLayers(layers: StudioLayer[], ids: string[], skip?: Stu
  * Materialize (or locate) the zone layer for `t` strictly at edit time.
  * Returns `null` when `t` is the whole desk. Never touches `lights`/`keys` layers when editing device zones.
  */
+/** True when editing `t` can reuse an existing zone or fit within `MAX_STUDIO_LAYERS` after collapsing superseded device zones. */
+export function canEnsureZone(config: Config, t: Target): boolean {
+	if (t.kind === 'desk' || config.effect.kind !== 'studio' || zoneFor(config, t)) return true;
+	const layers = config.effect.layers;
+	if (t.kind === 'lights') return layers.length < MAX_STUDIO_LAYERS;
+	const removed = layers
+		.slice(1)
+		.filter((l) => l.mask.kind === 'devices' && l.mask.ids.length > 0 && l.mask.ids.every((id) => t.ids.includes(id))).length;
+	return layers.length - removed < MAX_STUDIO_LAYERS;
+}
+
 export function ensureZoneForEdit(config: Config, t: Target, name: (id: string) => string): StudioLayer | null {
 	if (t.kind === 'desk') return null;
 	if (config.effect.kind !== 'studio') {
@@ -133,7 +144,7 @@ export function ensureZoneForEdit(config: Config, t: Target, name: (id: string) 
 	if (t.kind === 'lights') {
 		const existing = zoneFor(config, t);
 		if (existing) return existing;
-		if (layers.length >= MAX_STUDIO_LAYERS) return null;
+		if (!canEnsureZone(config, t)) return null;
 		const made: StudioLayer = {
 			name: 'Picked lights',
 			enabled: true,
@@ -151,7 +162,7 @@ export function ensureZoneForEdit(config: Config, t: Target, name: (id: string) 
 	}
 	// Capture what the first device currently displays before removing overlapping device layers.
 	const from = t.ids.length > 0 ? effectOn(config, t.ids[0]) : baseOf(config);
-	if (layers.length >= MAX_STUDIO_LAYERS) return null;
+	if (!canEnsureZone(config, t)) return null;
 	stripDevicesFromLayers(layers, t.ids, undefined, name);
 	const made: StudioLayer = {
 		name: [...new Set(t.ids.map(name))].join(', '),
@@ -225,7 +236,8 @@ export function tidy(config: Config, keep?: StudioLayer) {
 export function createEditableEffect(
 	getCurrent: () => LayerEffect | null,
 	ensureTarget: () => LayerEffect | null,
-	onBeforeWrite?: (prop: string) => void
+	onBeforeWrite?: (prop: string) => void,
+	canWrite?: () => boolean
 ): LayerEffect {
 	let fallback: LayerEffect | null = null;
 	const read = (): LayerEffect | null => {
@@ -249,9 +261,10 @@ export function createEditableEffect(
 					set(arrTarget, arrProp, nextVal) {
 						const oldVal = Reflect.get(arrTarget, arrProp, arrTarget);
 						if (deepEqual($state.snapshot(oldVal), $state.snapshot(nextVal))) return true;
+						if (canWrite && !canWrite()) return true;
 						onBeforeWrite?.(String(prop));
 						const dest = ensureTarget();
-						if (!dest || !('colors' in dest)) return false;
+						if (!dest || !('colors' in dest)) return true;
 						return Reflect.set(dest.colors, arrProp, nextVal, dest.colors);
 					}
 				});
@@ -262,9 +275,10 @@ export function createEditableEffect(
 			const cur = read();
 			const oldVal = cur ? Reflect.get(cur, prop, cur) : undefined;
 			if (deepEqual($state.snapshot(oldVal), $state.snapshot(nextVal))) return true;
+			if (canWrite && !canWrite()) return true;
 			onBeforeWrite?.(String(prop));
 			const dest = ensureTarget();
-			if (!dest) return false;
+			if (!dest) return true;
 			return Reflect.set(dest, prop, nextVal, dest);
 		},
 		has(_target, prop) {

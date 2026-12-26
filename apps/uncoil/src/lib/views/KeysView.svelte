@@ -178,6 +178,7 @@
 					p = pInfo.ids[0];
 				} else if (pInfo.ids.length > 1) {
 					selectedProfile = null;
+					profilesFresh = true;
 					dataFresh = false;
 					profileNeeded = true;
 					loading = false;
