@@ -166,7 +166,6 @@
 			const differs = k.press_tenths !== modeTenths;
 			m.set(s.name, {
 				sub: formatNum(k.press_tenths),
-				gel: differs ? 'yours' : undefined,
 				changed: differs,
 				label: `${legendFor(s.name) || 'Space'}: ${formatMm(k.press_tenths)}${differs ? ' (differs from most keys)' : ''}`
 			});
@@ -415,6 +414,7 @@
 				<Keyboard
 					device={board}
 					caps={capMap}
+					keepSub
 					selectedKeys={scope === 'per_key' ? selectedShapeNames : undefined}
 					onselect={(led) => keyByLed.has(led) && toggleKey(keyByLed.get(led)!)}
 				/>
@@ -432,7 +432,7 @@
 							>
 								<span class="bname">{keyName(k)}</span>
 								<span class="bdesc">{formatMm(k.press_tenths)}</span>
-								{#if differs}<span class="gel" style:background="var(--color-gel-yours)" title="Differs from most keys"></span>{/if}
+								{#if differs}<span class="changed-dot" title="Differs from most keys" aria-hidden="true"></span>{/if}
 							</button>
 						{/each}
 					</div>
@@ -461,7 +461,7 @@
 						<button type="button" class="row" aria-pressed={scope === 'per_key' && selectedIds.has(k.key)} onclick={() => selectOutlier(k.key)}>
 							<span class="mk">{keyName(k)}</span>
 							<span class="what">{formatMm(k.press_tenths)}</span>
-							<span class="kind"><span class="gel" style:background="var(--color-gel-yours)"></span>Differs from most keys</span>
+							<span class="kind"><span class="changed-dot" aria-hidden="true"></span>Differs from most keys</span>
 						</button>
 					{/each}
 				</div>
@@ -720,6 +720,14 @@
 		color: var(--color-ink-3);
 		font-size: 12px;
 		white-space: nowrap;
+	}
+	.changed-dot {
+		display: inline-block;
+		width: 8px;
+		height: 8px;
+		border-radius: 50%;
+		background: var(--color-changed);
+		flex: none;
 	}
 	.empty,
 	.note {

@@ -2,8 +2,8 @@
 	import { onMount, untrack, type Component } from 'svelte';
 	import { fade } from 'svelte/transition';
 	import { BatteryMedium, Bell, ChevronDown, CircleDot, Cpu, X, Gauge, Info, Layers, Keyboard as KeyboardIcon, LayoutGrid, Lightbulb, Monitor, Mouse, Palette, RectangleHorizontal, Settings as SettingsIcon, SlidersVertical } from '@lucide/svelte';
-	import { app, connectedIds, deskSources, loadConfig, pollStatus, scheduleSave } from '#lib/state.svelte.ts';
-	import { daemon, getDesk, inTauri, onConfigChanged, saveConfig } from '#lib/api.ts';
+	import { app, connectedIds, deskSources, flushSave, installConfigUndoShortcuts, loadConfig, pollStatus, reloadConfig, retrySave, saveState, scheduleSave } from '#lib/state.svelte.ts';
+	import { daemon, getDesk, inTauri, onConfigChanged } from '#lib/api.ts';
 	import { pipe, loadDevices, shortName } from '#lib/daemon.svelte.ts';
 	import { PAGES, type PageId } from '#lib/pages.ts';
 	import { ms } from '#lib/motion.ts';
@@ -258,29 +258,13 @@
 		getDesk(config, src.connected, src.external).then((d) => (desk = d));
 	});
 
-	let pendingSave: Config | null = null;
-	let pendingClear: ReturnType<typeof setTimeout> | undefined;
-
-	async function flushPendingSave(): Promise<void> {
-		const cfg = pendingSave;
-		pendingSave = null;
-		clearTimeout(pendingClear);
-		pendingClear = undefined;
-		if (!cfg) return;
-		try {
-			await saveConfig(cfg);
-			app.saveError = null;
-		} catch (e) {
-			app.saveError = String(e);
-		}
-	}
-
 	onMount(() => {
 		let alive = true;
 		loadDevices();
 		loadConfig();
 		pollStatus();
 		const id = setInterval(pollStatus, 2000);
+		const stopUndo = installConfigUndoShortcuts();
 		const ro = tabsBarEl ? new ResizeObserver(([entry]) => (tabsBarWidth = entry.contentRect.width)) : null;
 		if (ro && tabsBarEl) ro.observe(tabsBarEl);
 		measureTabs();
@@ -288,18 +272,14 @@
 			if (alive) measureTabs();
 		});
 		const onUnload = () => {
-			void flushPendingSave();
+			void flushSave();
 		};
 		window.addEventListener('pagehide', onUnload);
 		window.addEventListener('beforeunload', onUnload);
 		// The tray's effect menu edits config.json; take its version so this window doesn't save over it.
 		let unlistenConfig: (() => void) | undefined;
 		onConfigChanged(() => {
-			pendingSave = null;
-			clearTimeout(pendingClear);
-			pendingClear = undefined;
-			saved = '';
-			loadConfig();
+			void reloadConfig();
 		}).then((u) => {
 			if (alive) unlistenConfig = u;
 			else u();
@@ -309,7 +289,7 @@
 			Promise.all([import('@tauri-apps/api/event'), import('@tauri-apps/api/core')]).then(([{ listen }, { invoke }]) => {
 				if (!alive) return;
 				listen('flush-save', async () => {
-					await flushPendingSave();
+					await flushSave();
 					await invoke('finish_close').catch(() => {});
 				}).then((u) => {
 					if (alive) unlistenFlush = u;
@@ -320,7 +300,7 @@
 		return () => {
 			alive = false;
 			clearInterval(id);
-			clearTimeout(pendingClear);
+			stopUndo();
 			ro?.disconnect();
 			window.removeEventListener('pagehide', onUnload);
 			window.removeEventListener('beforeunload', onUnload);
@@ -333,22 +313,12 @@
 	let dismissed = $state<string[]>([]);
 	const conflicts = $derived((app.status?.conflicts ?? []).filter((c) => !dismissed.includes(c.app)));
 
-	// Persist every edit (debounced). The first snapshot after loading is the baseline, not an edit.
-	let saved = '';
+	// Persist every edit (debounced). `saveState.savedJson` only advances once saveConfig succeeds.
 	$effect(() => {
-		if (!app.config) return;
+		if (!app.config || !saveState.savedJson) return;
 		const json = JSON.stringify(app.config);
-		if (!saved) saved = json;
-		else if (json !== saved) {
-			saved = json;
-			const snapshot = JSON.parse(json) as Config;
-			pendingSave = snapshot;
-			clearTimeout(pendingClear);
-			pendingClear = setTimeout(() => {
-				pendingSave = null;
-				pendingClear = undefined;
-			}, 350);
-			scheduleSave(snapshot);
+		if (json !== saveState.savedJson) {
+			scheduleSave(JSON.parse(json) as Config);
 		}
 	});
 
@@ -493,7 +463,13 @@
 			</button>
 		{/each}
 		{#if app.saveError}
-			<p class="save-error selectable" role="alert">Couldn't save settings. {app.saveError}</p>
+			<div class="save-error" role="alert">
+				<p class="selectable">{app.saveConflict ? 'Settings changed outside uncoil.' : "Couldn't save settings."} {app.saveError}</p>
+				<div class="save-error-actions">
+					<button type="button" class="btn-quiet" disabled={saveState.saving} onclick={() => void retrySave()}>Retry</button>
+					<button type="button" class="btn-quiet" disabled={saveState.saving} onclick={() => void reloadConfig()}>Reload</button>
+				</div>
+			</div>
 		{/if}
 		{#if engine.state === 'stopped'}
 			<p class="rail-note">The engine isn't running. Lighting changes are saved and apply when it starts.</p>
@@ -521,11 +497,7 @@
 					<button
 						type="button"
 						class="btn-quiet"
-						onclick={() => {
-							app.loadError = null;
-							saved = '';
-							loadConfig();
-						}}>Try again</button
+						onclick={() => void reloadConfig()}>Try again</button
 					>
 					{#if feature !== 'app'}
 						<button
@@ -866,8 +838,29 @@
 		line-height: 1.45;
 	}
 	.save-error {
+		display: grid;
+		gap: 8px;
 		color: var(--color-warn);
 		overflow-wrap: anywhere;
+	}
+	.save-error p {
+		margin: 0;
+	}
+	.save-error-actions {
+		display: flex;
+		gap: 6px;
+		flex-wrap: wrap;
+	}
+	.rail .save-error-actions button {
+		height: 28px;
+		padding: 0 10px;
+		border: 1px solid var(--color-seam-2);
+		background: transparent;
+		color: var(--color-ink);
+		font-size: 12px;
+	}
+	.rail .save-error-actions button:hover:not(:disabled) {
+		background: var(--color-surface-2);
 	}
 	.save-error + .rail-note {
 		margin-top: 8px;
