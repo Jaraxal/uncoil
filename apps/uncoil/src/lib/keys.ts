@@ -73,6 +73,121 @@ export const MODIFIERS: ModifierInfo[] = [
 
 const MOD_BY_SPEC = new Map(MODIFIERS.map((m) => [m.spec, m]));
 const MOD_ORDER = new Map(MODIFIERS.map((m, i) => [m.spec, i]));
+/** Sort and deduplicate modifier specs in canonical bit order. */
+export const orderModifiers = (mods: Iterable<string>): string[] =>
+	[...new Set(mods)].sort((a, b) => (MOD_ORDER.get(a) ?? 99) - (MOD_ORDER.get(b) ?? 99));
+
+const CODE_TO_MOD: Record<string, string> = {
+	ControlLeft: 'lctrl',
+	ShiftLeft: 'lshift',
+	AltLeft: 'lalt',
+	MetaLeft: 'lwin',
+	ControlRight: 'rctrl',
+	ShiftRight: 'rshift',
+	AltRight: 'ralt',
+	MetaRight: 'rwin'
+};
+
+const CODE_TO_USAGE: Record<string, string> = {
+	Enter: 'ENTER',
+	Escape: 'ESCAPE',
+	Backspace: 'BACKSPACE',
+	Tab: 'TAB',
+	Space: 'SPACE',
+	Minus: 'MINUS',
+	Equal: 'EQUAL',
+	BracketLeft: 'LEFT_BRACKET',
+	BracketRight: 'RIGHT_BRACKET',
+	Backslash: 'BACKSLASH',
+	Semicolon: 'SEMICOLON',
+	Quote: 'APOSTROPHE',
+	Backquote: 'GRAVE',
+	Comma: 'COMMA',
+	Period: 'PERIOD',
+	Slash: 'SLASH',
+	CapsLock: 'CAPS_LOCK',
+	PrintScreen: 'PRINT_SCREEN',
+	ScrollLock: 'SCROLL_LOCK',
+	Pause: 'PAUSE',
+	Insert: 'INSERT',
+	Home: 'HOME',
+	PageUp: 'PAGE_UP',
+	Delete: 'DELETE',
+	End: 'END',
+	PageDown: 'PAGE_DOWN',
+	ArrowRight: 'RIGHT',
+	ArrowLeft: 'LEFT',
+	ArrowDown: 'DOWN',
+	ArrowUp: 'UP',
+	NumLock: 'NUM_LOCK',
+	NumpadDivide: 'KP_SLASH',
+	NumpadMultiply: 'KP_ASTERISK',
+	NumpadSubtract: 'KP_MINUS',
+	NumpadAdd: 'KP_PLUS',
+	NumpadEnter: 'KP_ENTER',
+	NumpadDecimal: 'KP_PERIOD',
+	NumpadEqual: 'KP_EQUAL',
+	IntlBackslash: 'NON_US_BACKSLASH',
+	ContextMenu: 'APPLICATION',
+	Power: 'POWER',
+	AudioVolumeMute: 'MUTE',
+	VolumeMute: 'MUTE',
+	AudioVolumeUp: 'VOLUME_UP',
+	VolumeUp: 'VOLUME_UP',
+	AudioVolumeDown: 'VOLUME_DOWN',
+	VolumeDown: 'VOLUME_DOWN',
+	IntlRo: 'INTL_RO',
+	KanaMode: 'KATAKANA_HIRAGANA',
+	IntlYen: 'YEN',
+	Convert: 'HENKAN',
+	NonConvert: 'MUHENKAN',
+	Lang1: 'HANGEUL',
+	Lang2: 'HANJA'
+};
+
+/** Map a DOM `KeyboardEvent.code` for a modifier key to its spec token, or null. */
+export const modifierFromCode = (code: string): string | null => CODE_TO_MOD[code] ?? null;
+
+/** Map a DOM `KeyboardEvent.code` for a non-modifier key to a canonical HID usage name, or null. */
+export function usageFromCode(code: string): string | null {
+	const keyMatch = /^Key([A-Z])$/.exec(code);
+	if (keyMatch) return keyMatch[1];
+	const digitMatch = /^Digit([0-9])$/.exec(code);
+	if (digitMatch) return digitMatch[1];
+	const fnMatch = /^F([1-9]|1[0-9]|2[0-4])$/.exec(code);
+	if (fnMatch) return `F${fnMatch[1]}`;
+	const kpMatch = /^Numpad([0-9])$/.exec(code);
+	if (kpMatch) return `KP_${kpMatch[1]}`;
+	return CODE_TO_USAGE[code] ?? null;
+}
+
+/** Verified device-supported special actions offered in the Keys picker. */
+export interface SpecialAction {
+	spec: string;
+	label: string;
+	short: string;
+	feature: 'dpi' | 'profiles' | 'scroll';
+	mouseOnly?: boolean;
+	aliases: string[];
+}
+
+export const SPECIAL_ACTIONS: SpecialAction[] = [
+	{ spec: 'dpi 6', label: 'Next DPI stage', short: 'DPI+', feature: 'dpi', aliases: ['dpi', 'next dpi', 'dpi up', 'dpi stage', 'sensitivity'] },
+	{ spec: 'dpi 7', label: 'Previous DPI stage', short: 'DPI−', feature: 'dpi', aliases: ['dpi', 'prev dpi', 'previous dpi', 'dpi down', 'dpi stage', 'sensitivity'] },
+	{ spec: 'dpi 5 1 144 1 144', label: 'DPI clutch (400 DPI)', short: 'Clutch', feature: 'dpi', aliases: ['dpi', 'clutch', 'sniper', 'slow aim', '400'] },
+	{ spec: 'profile 4', label: 'Next profile', short: 'Prof', feature: 'profiles', aliases: ['profile', 'next profile', 'cycle profile', 'switch profile'] },
+	{ spec: 'shortcut 1', label: 'Scroll wheel mode', short: 'Scroll', feature: 'scroll', mouseOnly: true, aliases: ['scroll', 'scroll mode', 'wheel mode', 'free spin', 'tactile'] }
+];
+
+const normalizeSpec = (spec: string) => spec.trim().replace(/\s+/g, ' ').toLowerCase();
+const SPECIAL_BY_SPEC = new Map(SPECIAL_ACTIONS.map((a) => [normalizeSpec(a.spec), a]));
+
+/** Special actions supported by a device with the given capabilities. */
+export function specialActionsFor(features: readonly string[] | undefined, isMouse: boolean): SpecialAction[] {
+	if (!features?.length) return [];
+	return SPECIAL_ACTIONS.filter((a) => features.includes(a.feature) && (!a.mouseOnly || isMouse));
+}
+
 const MAC_KEY_NAMES: Record<string, string> = {
 	'Left Windows': 'Left Windows (⌘ Command)',
 	'Right Windows': 'Right Windows (⌘ Command)',
@@ -100,8 +215,10 @@ export const KEY_ALIASES: Record<string, string[]> = {
 	VOLUME_DOWN: ['vol', 'vol-', 'volume', 'audio']
 };
 
-/** Search aliases for an option spec string (supports `key <USAGE>` and standalone `key +<mod>`). */
+/** Search aliases for an option spec string (supports `key <USAGE>`, standalone `key +<mod>`, and special actions). */
 export function searchAliasesFor(spec: string): string[] {
+	const special = SPECIAL_BY_SPEC.get(normalizeSpec(spec));
+	if (special) return special.aliases;
 	const [head, rest] = spec.trim().split(/\s+/);
 	if (head !== 'key' || !rest) return [];
 	if (rest.startsWith('+')) return MOD_BY_SPEC.get(rest.slice(1).toLowerCase())?.aliases ?? [];
@@ -198,10 +315,13 @@ const title = (s: string) =>
 export type Mapping =
 	| { type: 'key'; key: string; mods: string[] }
 	| { type: 'button'; button: number }
+	| { type: 'special'; spec: string }
 	| { type: 'off' }
 	| { type: 'other'; spec: string };
 
 export function parseSpec(spec: string): Mapping {
+	const special = SPECIAL_BY_SPEC.get(normalizeSpec(spec));
+	if (special) return { type: 'special', spec: special.spec };
 	const [head, ...rest] = spec.trim().split(/\s+/);
 	switch (head?.toLowerCase()) {
 		case 'key': {
@@ -224,13 +344,15 @@ export function parseSpec(spec: string): Mapping {
 export function toSpec(m: Mapping): string {
 	switch (m.type) {
 		case 'key': {
-			const orderedMods = [...new Set(m.mods)].sort((a, b) => (MOD_ORDER.get(a) ?? 99) - (MOD_ORDER.get(b) ?? 99));
+			const orderedMods = orderModifiers(m.mods);
 			const modTokens = orderedMods.map((x) => `+${x}`);
 			if (m.key === 'NONE' && modTokens.length > 0) return ['key', ...modTokens].join(' ');
 			return ['key', m.key, ...modTokens].join(' ');
 		}
 		case 'button':
 			return `button ${m.button}`;
+		case 'special':
+			return m.spec;
 		case 'off':
 			return 'off';
 		case 'other':
@@ -242,10 +364,11 @@ export function toSpec(m: Mapping): string {
 export function describeFunction(spec: string, device?: string | null): string {
 	const m = parseSpec(spec);
 	if (m.type === 'off') return 'nothing';
+	if (m.type === 'special') return SPECIAL_BY_SPEC.get(normalizeSpec(m.spec))?.label ?? m.spec;
 	if (m.type === 'button') return `mouse button ${m.button}`;
 	if (m.type === 'key') {
 		if (m.key === 'NONE' && !m.mods.length) return 'empty key code (does nothing)';
-		const orderedMods = [...new Set(m.mods)].sort((a, b) => (MOD_ORDER.get(a) ?? 99) - (MOD_ORDER.get(b) ?? 99));
+		const orderedMods = orderModifiers(m.mods);
 		if (m.key === 'NONE' && orderedMods.length === 1) {
 			return MOD_BY_SPEC.get(orderedMods[0])?.fullLabel ?? orderedMods[0][0].toUpperCase() + title(orderedMods[0].slice(1));
 		}
@@ -264,9 +387,10 @@ export function describeFunction(spec: string, device?: string | null): string {
 export function shortLabel(spec: string, device?: string | null): string {
 	const m = parseSpec(spec);
 	if (m.type === 'off') return 'Off';
+	if (m.type === 'special') return SPECIAL_BY_SPEC.get(normalizeSpec(m.spec))?.short ?? m.spec.split(/\s+/)[0];
 	if (m.type === 'button') return MOUSE_BUTTONS.find((b) => b.value === m.button)?.label.split(' ')[0] ?? `M${m.button}`;
 	if (m.type === 'key') {
-		const orderedMods = [...new Set(m.mods)].sort((a, b) => (MOD_ORDER.get(a) ?? 99) - (MOD_ORDER.get(b) ?? 99));
+		const orderedMods = orderModifiers(m.mods);
 		if (m.key === 'NONE') {
 			if (!orderedMods.length) return '—';
 			if (orderedMods.length === 1) return MOD_BY_SPEC.get(orderedMods[0])?.label ?? orderedMods[0].toUpperCase();
@@ -338,6 +462,8 @@ export function gelFor(spec: string, changed: boolean, device?: string | null): 
 
 /** A short, human name for what a mapping does (lists and the details panel). */
 export function actionName(spec: string, description: string, device?: string | null): string {
+	const special = SPECIAL_BY_SPEC.get(normalizeSpec(spec));
+	if (special) return special.label;
 	const [head, ...rest] = spec.trim().split(/\s+/);
 	const n = Number(rest[0]);
 	switch (head) {

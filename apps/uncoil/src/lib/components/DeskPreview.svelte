@@ -23,6 +23,7 @@
 	import { mouseArt } from '#lib/art/mice.ts';
 	import { boardExtent } from '#lib/art/keyboards.ts';
 	import { isPc, snap } from '#lib/desk.ts';
+	import { shapesInRect, type Light } from '#lib/masks.ts';
 	import { pcParts } from '#lib/pc.ts';
 	import { app, recordConfigChange } from '#lib/state.svelte.ts';
 	import type { DeskDevice } from '#lib/types.ts';
@@ -52,8 +53,11 @@
 		/** Optional play/pause state & toggle rendered in the desk toolbar. */
 		paused?: boolean;
 		onpause?: () => void;
+		/** Optional selection mode: brush paints via `onpick`, marquee drags a box and calls `onmarquee`. */
+		selectionTool?: 'brush' | 'marquee';
+		onmarquee?: (lights: Light[], mode: 'replace' | 'add' | 'subtract') => void;
 	}
-	let { desk, colors, away = new Set(), marked, chosen, onpick, ondevice, pickLabel, onmove, onreset, paused = false, onpause }: Props = $props();
+	let { desk, colors, away = new Set(), marked, chosen, onpick, ondevice, pickLabel, onmove, onreset, paused = false, onpause, selectionTool = 'brush', onmarquee }: Props = $props();
 
 	let fitEl: HTMLDivElement | undefined = $state();
 	let deskEl: HTMLDivElement | undefined = $state();
@@ -176,19 +180,34 @@
 		});
 	});
 
-	// ---- pointer: pick, choose or pan; with Arrange, move -------------------------------------------
+	// ---- pointer: pick, marquee, choose or pan; with Arrange, move ------------------------------------
 	let arranging = $state(false);
 	let picking = false;
 	let lastKey = '';
 	let panFrom: { x: number; y: number; px: number; py: number } | null = null;
 	let panning = $state(false);
+	let marquee = $state<{ startClientX: number; startClientY: number; x0: number; y0: number; x1: number; y1: number; moved: boolean } | null>(null);
+	const marqueeActive = $derived(!arranging && selectionTool === 'marquee' && !!onmarquee);
+
+	$effect(() => {
+		if (!marqueeActive) marquee = null;
+	});
+
+	function toDeskCoords(clientX: number, clientY: number): { x: number; y: number } | null {
+		if (!deskEl) return null;
+		const r = deskEl.getBoundingClientRect();
+		if (!r.width || !r.height) return null;
+		return {
+			x: bounds.x0 + ((clientX - r.left) / r.width) * bounds.w,
+			y: bounds.y0 + ((clientY - r.top) / r.height) * bounds.h
+		};
+	}
 
 	/** The LED under (or nearest to, within ~1 key) a pointer position. The PC's LEDs aren't picked here. */
 	function hitAt(e: PointerEvent): Hit | null {
-		if (!deskEl) return null;
-		const r = deskEl.getBoundingClientRect();
-		const x = bounds.x0 + ((e.clientX - r.left) / r.width) * bounds.w;
-		const y = bounds.y0 + ((e.clientY - r.top) / r.height) * bounds.h;
+		const pt = toDeskCoords(e.clientX, e.clientY);
+		if (!pt) return null;
+		const { x, y } = pt;
 		let best: Hit | null = null;
 		let bestD = 1.1;
 		for (const d of desk) {
@@ -219,6 +238,13 @@
 		if ((e.target as Element).closest('.tools, .handle')) return;
 		if (e.button === 1 || arranging) return startPan(e);
 		if (e.button !== 0) return;
+		if (marqueeActive) {
+			const pt = toDeskCoords(e.clientX, e.clientY);
+			if (!pt) return;
+			marquee = { startClientX: e.clientX, startClientY: e.clientY, x0: pt.x, y0: pt.y, x1: pt.x, y1: pt.y, moved: false };
+			fitEl?.setPointerCapture(e.pointerId);
+			return;
+		}
 		const h = onpick || ondevice ? hitAt(e) : null;
 		if (!h || (onpick && !h.shape)) return startPan(e);
 		if (!onpick) {
@@ -235,6 +261,17 @@
 			pan = { x: panFrom.px + e.clientX - panFrom.x, y: panFrom.py + e.clientY - panFrom.y };
 			return;
 		}
+		if (marquee) {
+			const pt = toDeskCoords(e.clientX, e.clientY);
+			if (pt) {
+				marquee.x1 = pt.x;
+				marquee.y1 = pt.y;
+			}
+			if (Math.hypot(e.clientX - marquee.startClientX, e.clientY - marquee.startClientY) >= 4) {
+				marquee.moved = true;
+			}
+			return;
+		}
 		if (!onpick || !picking) return;
 		const h = hitAt(e);
 		if (!h || !h.shape) return;
@@ -243,7 +280,26 @@
 		lastKey = k;
 		onpick(h, 'move');
 	}
-	function up() {
+	function up(e: PointerEvent) {
+		if (marquee) {
+			const m = marquee;
+			marquee = null;
+			const mode = e.altKey ? 'subtract' : e.shiftKey ? 'add' : 'replace';
+			const dist = Math.hypot(e.clientX - m.startClientX, e.clientY - m.startClientY);
+			if (dist < 4) {
+				const h = hitAt(e);
+				onmarquee?.(h && h.shape ? [[h.device, h.shape]] : [], mode);
+			} else {
+				const pt = toDeskCoords(e.clientX, e.clientY);
+				onmarquee?.(shapesInRect(desk, { x0: m.x0, y0: m.y0, x1: pt?.x ?? m.x1, y1: pt?.y ?? m.y1 }), mode);
+			}
+		}
+		picking = false;
+		panFrom = null;
+		panning = false;
+	}
+	function cancel() {
+		marquee = null;
 		picking = false;
 		panFrom = null;
 		panning = false;
@@ -321,7 +377,7 @@
 	const chosenBox = (d: DeskDevice) => (traced(d) ? box({ x: d.x - 0.35, y: d.y - 0.25, w: d.w + 0.7, h: d.h + 0.5 }) : box({ x: d.x - 0.15, y: d.y - 0.15, w: d.w + 0.3, h: d.h + 0.3 }));
 	const pcChosen = $derived(!!chosen && pcDevs.some((d) => chosen.has(d.id)));
 	const pcAway = $derived(pcDevs.length > 0 && app.status?.openrgb?.state !== 'connected');
-	const interactive = $derived(arranging || !!onpick || !!ondevice);
+	const interactive = $derived(arranging || !!onpick || marqueeActive || !!ondevice);
 </script>
 
 {#if desk.length}
@@ -329,13 +385,13 @@
 	<div
 		class="fit"
 		class:panning
-		class:pickable={!arranging && !!onpick}
-		class:choosable={!arranging && !onpick && !!ondevice}
+		class:pickable={!arranging && (!!onpick || marqueeActive)}
+		class:choosable={!arranging && !onpick && !marqueeActive && !!ondevice}
 		bind:this={fitEl}
 		onpointerdown={down}
 		onpointermove={move}
 		onpointerup={up}
-		onpointercancel={up}
+		onpointercancel={cancel}
 		ondblclick={(e) => e.target === fitEl && fit()}
 	>
 		<div
@@ -379,6 +435,18 @@
 				{#each outlines as o (o.key)}
 					<span class="mark" class:mat-mark={o.mat} style={o.style}></span>
 				{/each}
+				{#if marquee && marquee.moved}
+					<span
+						class="marquee-box"
+						aria-hidden="true"
+						style={box({
+							x: Math.min(marquee.x0, marquee.x1),
+							y: Math.min(marquee.y0, marquee.y1),
+							w: Math.abs(marquee.x1 - marquee.x0),
+							h: Math.abs(marquee.y1 - marquee.y0)
+						})}
+					></span>
+				{/if}
 			{:else}
 				{#each items as it (it.key)}
 					<button
@@ -489,6 +557,17 @@
 		outline: 2px dashed var(--desk-select-outer);
 		box-shadow: 0 0 0 2px var(--desk-select-inner);
 		pointer-events: none;
+	}
+	.marquee-box {
+		position: absolute;
+		border-radius: 3px;
+		border: 1.5px dashed var(--desk-select-outer);
+		background: rgb(238 234 228 / 0.12);
+		box-shadow:
+			0 0 0 1px var(--desk-select-inner),
+			inset 0 0 0 1px var(--desk-select-inner);
+		pointer-events: none;
+		z-index: 2;
 	}
 	.dev {
 		position: absolute;

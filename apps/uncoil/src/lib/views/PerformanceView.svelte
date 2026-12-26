@@ -5,7 +5,7 @@
 	// they go through the two-step onboard write and report what the mouse read back.
 	import { onDestroy, onMount, untrack } from 'svelte';
 	import { fade } from 'svelte/transition';
-	import { Plus, X } from '@lucide/svelte';
+	import { ArrowDown, ArrowUp, Plus, X } from '@lucide/svelte';
 	import Workspace from '#lib/components/Workspace.svelte';
 	import { pageTitle } from '#lib/pages.ts';
 	import Slider from '#lib/components/Slider.svelte';
@@ -133,6 +133,61 @@
 	const dpiStep = $derived(caps?.dpi_step ?? 50);
 	const isStoredDpi = $derived(caps?.dpi_storage === 'varstore');
 	const clamp = (v: number) => Math.min(max, Math.max(min, Math.round(v)));
+	const LOG_STEPS = 1000;
+	const DPI_PRESETS = [400, 800, 1600, 3200];
+	const useLogDpi = $derived(min > 0 && max > min && max / min >= 4);
+	const dpiPresets = $derived(DPI_PRESETS.filter((v) => v >= min && v <= max));
+	const snapDpi = (v: number) => {
+		const step = Math.max(1, dpiStep);
+		return clamp(Math.round(v / step) * step);
+	};
+	const dpiToSlider = (dpi: number) => {
+		if (!useLogDpi) return clamp(dpi);
+		const norm = Math.log(clamp(dpi) / min) / Math.log(max / min);
+		return Math.round(Math.min(1, Math.max(0, norm)) * LOG_STEPS);
+	};
+	const sliderToDpi = (pos: number) => {
+		if (!useLogDpi) return clamp(pos);
+		if (pos <= 0) return min;
+		if (pos >= LOG_STEPS) return max;
+		return snapDpi(min * Math.pow(max / min, pos / LOG_STEPS));
+	};
+	const formatSliderDpi = (currentDpi: number) => (v: number) =>
+		String(useLogDpi ? (v === dpiToSlider(currentDpi) ? currentDpi : sliderToDpi(v)) : v);
+
+	function onDpiSliderKeydown(axis: 'both' | 'x' | 'y', e: KeyboardEvent) {
+		if (!useLogDpi || !(e.target instanceof HTMLInputElement) || e.target.type !== 'range') return;
+		const step = Math.max(1, dpiStep);
+		const current = axis === 'y' ? dpiY : dpiX;
+		let next: number | null = null;
+		switch (e.key) {
+			case 'ArrowRight':
+			case 'ArrowUp':
+				next = clamp(current + step);
+				break;
+			case 'ArrowLeft':
+			case 'ArrowDown':
+				next = clamp(current - step);
+				break;
+			case 'PageUp':
+				next = clamp(current + step * 4);
+				break;
+			case 'PageDown':
+				next = clamp(current - step * 4);
+				break;
+			case 'Home':
+				next = min;
+				break;
+			case 'End':
+				next = max;
+				break;
+		}
+		if (next === null) return;
+		e.preventDefault();
+		if (axis === 'both') setBothDpi(next);
+		else if (axis === 'x') dpiX = next;
+		else dpiY = next;
+	}
 
 	function setDpiLinked(on: boolean) {
 		dpiLinked = on;
@@ -224,6 +279,7 @@
 
 	// ---- stages -------------------------------------------------------------------------------------------
 	const stagesMax = $derived(perf?.stages_max ?? 0);
+	const canTryStage = $derived(!isStoredDpi && !!perf?.dpi);
 	const valid = (v: number) => Number.isFinite(v) && v >= min && v <= max;
 	const stagesValid = $derived(stages.length > 0 && stages.every((s) => valid(s.x) && valid(s.y)));
 	const stagesDirty = $derived(!!perf?.stages && (active !== perf.stages.active || JSON.stringify(stages) !== JSON.stringify(perf.stages.list)));
@@ -240,6 +296,22 @@
 	function removeStage(i: number) {
 		stages = stages.filter((_, j) => j !== i);
 		if (active > i + 1 || active > stages.length) active = Math.max(1, active - 1);
+	}
+	function moveStage(i: number, delta: -1 | 1) {
+		const j = i + delta;
+		if (j < 0 || j >= stages.length) return;
+		const next = [...stages];
+		const [item] = next.splice(i, 1);
+		next.splice(j, 0, item);
+		stages = next;
+		if (active === i + 1) active = j + 1;
+		else if (active === j + 1) active = i + 1;
+	}
+	function tryStage(s: Dpi) {
+		if (!canTryStage || !valid(s.x) || !valid(s.y)) return;
+		dpiX = s.x;
+		dpiY = s.y;
+		dpiLinked = s.x === s.y;
 	}
 	// Linking again copies each stage's X value to Y. An event, not an effect: an effect that reads and writes
 	// `stages` loops on a cleared field, since NaN !== NaN.
@@ -416,17 +488,65 @@
 							<Toggle label="Same DPI for X and Y" bind:checked={() => dpiLinked, setDpiLinked} />
 							{#if dpiLinked}
 								<div class="dpi-row">
-									<div class="slider"><Slider label="DPI" bind:value={() => dpiX, setBothDpi} {min} {max} step={dpiStep} ends={['Slower pointer', 'Faster pointer']} disabled={dpiLocked || dpiBusy} /></div>
+									<!-- svelte-ignore a11y_no_static_element_interactions -->
+									<div class="slider" onkeydown={(e) => onDpiSliderKeydown('both', e)}>
+										<Slider
+											label="DPI"
+											bind:value={() => dpiToSlider(dpiX), (v) => setBothDpi(sliderToDpi(v))}
+											min={useLogDpi ? 0 : min}
+											max={useLogDpi ? LOG_STEPS : max}
+											step={useLogDpi ? 1 : dpiStep}
+											format={formatSliderDpi(dpiX)}
+											ends={['Slower pointer', 'Faster pointer']}
+											disabled={dpiLocked || dpiBusy}
+										/>
+									</div>
 									<input class="input num" type="number" aria-label="DPI" {min} {max} step={dpiStep} value={dpiX} onchange={(e) => typedDpi('both', e)} onblur={(e) => typedDpi('both', e)} />
 								</div>
 							{:else}
 								<div class="dpi-row">
-									<div class="slider"><Slider label="DPI X" bind:value={dpiX} {min} {max} step={dpiStep} ends={['Slower', 'Faster']} disabled={dpiLocked || dpiBusy} /></div>
+									<!-- svelte-ignore a11y_no_static_element_interactions -->
+									<div class="slider" onkeydown={(e) => onDpiSliderKeydown('x', e)}>
+										<Slider
+											label="DPI X"
+											bind:value={() => dpiToSlider(dpiX), (v) => (dpiX = sliderToDpi(v))}
+											min={useLogDpi ? 0 : min}
+											max={useLogDpi ? LOG_STEPS : max}
+											step={useLogDpi ? 1 : dpiStep}
+											format={formatSliderDpi(dpiX)}
+											ends={['Slower', 'Faster']}
+											disabled={dpiLocked || dpiBusy}
+										/>
+									</div>
 									<input class="input num" type="number" aria-label="DPI X" {min} {max} step={dpiStep} value={dpiX} onchange={(e) => typedDpi('x', e)} onblur={(e) => typedDpi('x', e)} />
 								</div>
 								<div class="dpi-row">
-									<div class="slider"><Slider label="DPI Y" bind:value={dpiY} {min} {max} step={dpiStep} ends={['Slower', 'Faster']} disabled={dpiLocked || dpiBusy} /></div>
+									<!-- svelte-ignore a11y_no_static_element_interactions -->
+									<div class="slider" onkeydown={(e) => onDpiSliderKeydown('y', e)}>
+										<Slider
+											label="DPI Y"
+											bind:value={() => dpiToSlider(dpiY), (v) => (dpiY = sliderToDpi(v))}
+											min={useLogDpi ? 0 : min}
+											max={useLogDpi ? LOG_STEPS : max}
+											step={useLogDpi ? 1 : dpiStep}
+											format={formatSliderDpi(dpiY)}
+											ends={['Slower', 'Faster']}
+											disabled={dpiLocked || dpiBusy}
+										/>
+									</div>
 									<input class="input num" type="number" aria-label="DPI Y" {min} {max} step={dpiStep} value={dpiY} onchange={(e) => typedDpi('y', e)} onblur={(e) => typedDpi('y', e)} />
+								</div>
+							{/if}
+							{#if dpiPresets.length}
+								<div class="presets" role="group" aria-label="Quick DPI presets">
+									{#each dpiPresets as preset (preset)}
+										<button
+											type="button"
+											class="preset-chip num"
+											aria-pressed={dpiX === preset && dpiY === preset}
+											onclick={() => setBothDpi(preset)}
+										>{preset}</button>
+									{/each}
 								</div>
 							{/if}
 						</fieldset>
@@ -508,7 +628,21 @@
 											<input class="input num" class:bad={!valid(s.x)} type="number" aria-label="Stage {i + 1} DPI X" {min} {max} step={dpiStep} value={Number.isFinite(s.x) ? s.x : ''} oninput={(e) => setStage(i, 'x', e.currentTarget.value)} />
 											<input class="input num" class:bad={!valid(s.y)} type="number" aria-label="Stage {i + 1} DPI Y" {min} {max} step={dpiStep} value={Number.isFinite(s.y) ? s.y : ''} oninput={(e) => setStage(i, 'y', e.currentTarget.value)} />
 										{/if}
-										<button type="button" class="remove" aria-label="Remove stage {i + 1}" title="Remove stage" disabled={stages.length <= 1} onclick={() => removeStage(i)}><X size={15} /></button>
+										<div class="stage-actions">
+											{#if canTryStage}
+												<button
+													type="button"
+													class="try-btn"
+													aria-label="Try stage {i + 1} ({fmt(s)} DPI)"
+													title="Try this stage live without saving"
+													disabled={dpiLocked || stagesBusy || !valid(s.x) || !valid(s.y)}
+													onclick={() => tryStage(s)}
+												>Try</button>
+											{/if}
+											<button type="button" class="stage-ib" aria-label="Move stage {i + 1} up" title="Move stage up" disabled={i === 0} onclick={() => moveStage(i, -1)}><ArrowUp size={14} /></button>
+											<button type="button" class="stage-ib" aria-label="Move stage {i + 1} down" title="Move stage down" disabled={i === stages.length - 1} onclick={() => moveStage(i, 1)}><ArrowDown size={14} /></button>
+											<button type="button" class="remove" aria-label="Remove stage {i + 1}" title="Remove stage" disabled={stages.length <= 1} onclick={() => removeStage(i)}><X size={15} /></button>
+										</div>
 									</div>
 								{/each}
 							</div>
@@ -586,12 +720,12 @@
 	}
 	.grid {
 		display: grid;
-		grid-template-columns: repeat(2, minmax(0, 1fr));
+		grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
 		grid-template-areas: 'live stages' 'poll stages' 'scroll stages';
 		grid-template-rows: auto auto 1fr;
 		gap: 16px;
 		align-items: start;
-		max-width: 980px;
+		max-width: 1040px;
 	}
 	.live {
 		grid-area: live;
@@ -669,18 +803,51 @@
 	.input.bad {
 		border-color: var(--color-warn);
 	}
+	.presets {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 6px;
+	}
+	.preset-chip {
+		height: 28px;
+		padding: 0 11px;
+		border: 1px solid var(--color-seam-2);
+		border-radius: var(--radius-sm);
+		background: transparent;
+		color: var(--color-ink-2);
+		font-size: 12px;
+		font-weight: 500;
+		transition:
+			background-color var(--t-fast) var(--ease),
+			border-color var(--t-fast) var(--ease),
+			color var(--t-fast) var(--ease);
+	}
+	.preset-chip:hover:not(:disabled) {
+		background: var(--color-surface-2);
+		border-color: var(--color-ink-4);
+		color: var(--color-ink);
+	}
+	.preset-chip[aria-pressed='true'] {
+		border-color: var(--color-ink);
+		background: var(--color-ink);
+		color: var(--color-ground);
+	}
+	.preset-chip:focus-visible {
+		outline: 2px solid var(--color-select);
+		outline-offset: 2px;
+	}
 	.rows {
 		display: grid;
 		gap: 6px;
 	}
 	.row {
 		display: grid;
-		grid-template-columns: minmax(96px, 1fr) minmax(0, 110px) 30px;
+		grid-template-columns: minmax(90px, 1fr) minmax(0, 96px) auto;
 		gap: 8px;
 		align-items: center;
 	}
 	.row.split {
-		grid-template-columns: minmax(96px, 1fr) minmax(0, 96px) minmax(0, 96px) 30px;
+		grid-template-columns: minmax(90px, 1fr) minmax(0, 82px) minmax(0, 82px) auto;
 	}
 	.row.head {
 		color: var(--color-ink-3);
@@ -722,20 +889,58 @@
 	.stage[aria-checked='true'] .dot {
 		border: 4.5px solid var(--color-select);
 	}
+	.stage-actions {
+		display: flex;
+		align-items: center;
+		justify-content: flex-end;
+		gap: 2px;
+	}
+	.try-btn {
+		height: 28px;
+		padding: 0 9px;
+		margin-right: 4px;
+		border: 1px solid var(--color-seam-2);
+		border-radius: var(--radius-sm);
+		background: transparent;
+		color: var(--color-ink-2);
+		font-size: 12px;
+		font-weight: 500;
+		transition:
+			background-color var(--t-fast) var(--ease),
+			border-color var(--t-fast) var(--ease),
+			color var(--t-fast) var(--ease);
+	}
+	.try-btn:hover:not(:disabled) {
+		background: var(--color-surface-2);
+		border-color: var(--color-ink-4);
+		color: var(--color-ink);
+	}
+	.try-btn:disabled {
+		opacity: 0.35;
+	}
+	.try-btn:focus-visible,
+	.stage-ib:focus-visible,
+	.remove:focus-visible {
+		outline: 2px solid var(--color-select);
+		outline-offset: 1px;
+	}
+	.stage-ib,
 	.remove {
 		display: grid;
 		place-items: center;
-		width: 30px;
-		height: 30px;
+		width: 28px;
+		height: 28px;
 		border: 0;
-		border-radius: var(--radius);
+		border-radius: var(--radius-sm);
 		background: none;
 		color: var(--color-ink-3);
 	}
+	.stage-ib:hover:not(:disabled),
 	.remove:hover:not(:disabled) {
 		background: var(--color-surface-2);
 		color: var(--color-ink);
 	}
+	.stage-ib:disabled,
 	.remove:disabled {
 		opacity: 0.3;
 	}
@@ -750,7 +955,7 @@
 	.card :global(.write:has(.confirm)) {
 		width: 100%;
 	}
-	@container view (max-width: 760px) {
+	@container view (max-width: 820px) {
 		.grid {
 			grid-template-columns: minmax(0, 1fr);
 			grid-template-areas: 'live' 'poll' 'stages' 'scroll';

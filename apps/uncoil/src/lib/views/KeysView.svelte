@@ -5,9 +5,9 @@
 </script>
 
 <script lang="ts">
-	import { onMount, untrack } from 'svelte';
+	import { onMount, tick, untrack } from 'svelte';
 	import { fade } from 'svelte/transition';
-	import { Search } from '@lucide/svelte';
+	import { Keyboard as KeyboardIcon, Search } from '@lucide/svelte';
 	import Workspace from '#lib/components/Workspace.svelte';
 	import { pageTitle } from '#lib/pages.ts';
 	import Segmented from '#lib/components/Segmented.svelte';
@@ -22,7 +22,27 @@
 	import { pipe, loadDevices, errorText, experimentalBadge } from '#lib/daemon.svelte.ts';
 	import { deskSources } from '#lib/state.svelte.ts';
 	import { locked } from '#lib/checks.ts';
-	import { GEL_NAMES, KEY_GROUPS, actionName, MODIFIERS, MOUSE_BUTTONS, describeFunction, friendlyKeyName, gelFor, keyTitle, parseSpec, searchAliasesFor, shortLabel, toSpec, type Gel, type Mapping } from '#lib/keys.ts';
+	import {
+		GEL_NAMES,
+		KEY_GROUPS,
+		MODIFIERS,
+		MOUSE_BUTTONS,
+		actionName,
+		describeFunction,
+		friendlyKeyName,
+		gelFor,
+		keyTitle,
+		modifierFromCode,
+		orderModifiers,
+		parseSpec,
+		searchAliasesFor,
+		shortLabel,
+		specialActionsFor,
+		toSpec,
+		usageFromCode,
+		type Gel,
+		type Mapping
+	} from '#lib/keys.ts';
 	import { ms } from '#lib/motion.ts';
 	import type { Capabilities, Config, DeskDevice, FeatureCheck, KeyMapping, ProfileInfo, WriteResult } from '#lib/types.ts';
 
@@ -269,7 +289,7 @@
 	const dirty = $derived(!!selected && draft.type !== 'other' && draftSpec !== selected.function);
 
 	type Option = { spec: string; label: string; group: string; aliases: string[] };
-	const OPTIONS: Option[] = (() => {
+	const BASE_OPTIONS: Option[] = (() => {
 		const seen = new Set<string>();
 		const out: Option[] = [];
 		const add = (spec: string, label: string, group: string, extraAliases: string[] = []) => {
@@ -294,17 +314,29 @@
 		}
 		return out;
 	})();
+	const options = $derived.by((): Option[] => {
+		const specials = specialActionsFor(caps?.features, isMouse).map((a) => ({
+			spec: a.spec,
+			label: a.label,
+			group: 'Device actions',
+			aliases: a.aliases
+		}));
+		if (!specials.length) return BASE_OPTIONS;
+		const commonEnd = BASE_OPTIONS.findIndex((o) => o.group !== 'Common');
+		if (commonEnd < 0) return [...BASE_OPTIONS, ...specials];
+		return [...BASE_OPTIONS.slice(0, commonEnd), ...specials, ...BASE_OPTIONS.slice(commonEnd)];
+	});
 	let query = $state('');
 	const filtered = $derived.by(() => {
 		const q = query.trim().toLowerCase();
 		const list = q
-			? OPTIONS.filter(
+			? options.filter(
 					(o) =>
 						o.label.toLowerCase().includes(q) ||
 						o.spec.toLowerCase().includes(q) ||
 						o.aliases.some((a) => a.includes(q))
 				)
-			: OPTIONS;
+			: options;
 		const groups = new Map<string, Option[]>();
 		for (const o of list) groups.set(o.group, [...(groups.get(o.group) ?? []), o]);
 		return [...groups];
@@ -414,6 +446,119 @@
 		if (draft.type !== 'key') return;
 		draft = { ...draft, mods: draft.mods.includes(spec) ? draft.mods.filter((x) => x !== spec) : [...draft.mods, spec] };
 	}
+
+	// ---- opt-in local shortcut capture (no background listening) -----------------------------------
+	let capturing = $state(false);
+	let heldMods = $state<string[]>([]);
+	let captureError = $state<string | null>(null);
+	let captureBtnEl = $state<HTMLButtonElement | undefined>(undefined);
+	let captureBoxEl = $state<HTMLDivElement | undefined>(undefined);
+
+	function startCapture() {
+		if (isLocked || loading || busy || selectedProfile === null) return;
+		openConfirm = null;
+		captureError = null;
+		heldMods = [];
+		capturing = true;
+		tick().then(() => captureBoxEl?.focus());
+	}
+	function stopCapture(restoreFocus = false) {
+		capturing = false;
+		heldMods = [];
+		captureError = null;
+		if (restoreFocus) tick().then(() => captureBtnEl?.focus());
+	}
+
+	const heldModPrompt = $derived(
+		heldMods.map((spec) => MODIFIERS.find((m) => m.spec === spec)?.label ?? spec).join(' + ')
+	);
+
+	// Auto-disarm capture on device/profile/key/layer/state switch.
+	$effect(() => {
+		void deviceId;
+		void selectedProfile;
+		void selectedId;
+		void layer;
+		void isLocked;
+		void loading;
+		void busy;
+		untrack(() => {
+			if (capturing) {
+				capturing = false;
+				heldMods = [];
+				captureError = null;
+			}
+		});
+	});
+
+	// Attach window listeners strictly while armed, and clear immediately on Esc/blur/disarm/unmount.
+	$effect(() => {
+		if (!capturing) return;
+		const onKeyDown = (e: KeyboardEvent) => {
+			e.preventDefault();
+			e.stopPropagation();
+			e.stopImmediatePropagation();
+			if (e.code === 'Escape') {
+				stopCapture(true);
+				return;
+			}
+			const mod = modifierFromCode(e.code);
+			if (mod) {
+				if (!heldMods.includes(mod)) heldMods = orderModifiers([...heldMods, mod]);
+				captureError = null;
+				return;
+			}
+			const usage = usageFromCode(e.code);
+			if (!usage) {
+				captureError = 'That key cannot be mapped here. Press another key or Esc to cancel.';
+				return;
+			}
+			const activeMods = new Set<string>();
+			for (const m of heldMods) {
+				if ((m === 'lctrl' || m === 'rctrl') && e.ctrlKey) activeMods.add(m);
+				if ((m === 'lshift' || m === 'rshift') && e.shiftKey) activeMods.add(m);
+				if ((m === 'lalt' || m === 'ralt') && e.altKey) activeMods.add(m);
+				if ((m === 'lwin' || m === 'rwin') && e.metaKey) activeMods.add(m);
+			}
+			if (e.ctrlKey && !activeMods.has('lctrl') && !activeMods.has('rctrl')) activeMods.add('lctrl');
+			if (e.shiftKey && !activeMods.has('lshift') && !activeMods.has('rshift')) activeMods.add('lshift');
+			if (e.altKey && !activeMods.has('lalt') && !activeMods.has('ralt')) activeMods.add('lalt');
+			if (e.metaKey && !activeMods.has('lwin') && !activeMods.has('rwin')) activeMods.add('lwin');
+			draft = { type: 'key', key: usage, mods: orderModifiers(activeMods) };
+			stopCapture(true);
+		};
+		const onKeyUp = (e: KeyboardEvent) => {
+			const mod = modifierFromCode(e.code);
+			if (mod && heldMods.includes(mod)) {
+				heldMods = heldMods.filter((x) => x !== mod);
+			}
+		};
+		const onBlur = () => stopCapture(false);
+		window.addEventListener('keydown', onKeyDown, { capture: true });
+		window.addEventListener('keyup', onKeyUp, { capture: true });
+		window.addEventListener('blur', onBlur);
+		return () => {
+			window.removeEventListener('keydown', onKeyDown, { capture: true });
+			window.removeEventListener('keyup', onKeyUp, { capture: true });
+			window.removeEventListener('blur', onBlur);
+		};
+	});
+
+	// ---- proactive left-click guard ----------------------------------------------------------------
+	const isLastLeftClick = $derived(
+		isMouse &&
+			layer === 'normal' &&
+			!!selected &&
+			selected.function === 'button 1' &&
+			!rows.some((r) => r.key !== selected.key && r.function === 'button 1')
+	);
+	const blockedByLeftClickGuard = $derived(isLastLeftClick && draftSpec !== 'button 1');
+	const restoreBlockedByLeftClickGuard = $derived(
+		isLastLeftClick &&
+			(selected?.has_original
+				? !!selected.original_function && selected.original_function !== 'button 1'
+				: !!selected?.default_function && selected.default_function !== 'button 1')
+	);
 
 	let busy = $state(false);
 	let outcome = $state<{ ok: boolean; text: string } | null>(null);
@@ -607,6 +752,22 @@
 						<CheckNotice {deviceId} {caps} features={['keymap']} {onchecks} compact />
 
 						<fieldset class="edit" disabled={isLocked || loading || busy || selectedProfile === null}>
+						{#if !capturing}
+							<button bind:this={captureBtnEl} type="button" class="btn-quiet capture-btn" onclick={startCapture}>
+								<KeyboardIcon size={14} />Press a shortcut
+							</button>
+						{:else}
+							<div bind:this={captureBoxEl} class="capture-box" role="status" aria-live="polite" tabindex="-1">
+								<div class="capture-head">
+									<span class="capture-prompt">
+										{#if heldModPrompt}Holding {heldModPrompt} + … · Esc to cancel{:else}Press any key or shortcut now · Esc to cancel{/if}
+									</span>
+									<button type="button" class="btn-quiet capture-cancel" onclick={() => stopCapture(true)}>Cancel</button>
+								</div>
+								<p class="note">Captured locally in this window only — not saved until you confirm below.</p>
+								{#if captureError}<p class="capture-err">{captureError}</p>{/if}
+							</div>
+						{/if}
 						<div class="search">
 							<Search size={14} />
 							<input
@@ -672,6 +833,10 @@
 						{/if}
 						</fieldset>
 
+						{#if isLastLeftClick}
+							<p class="guard-note" role="note">This is the only button mapped to Left click on the normal layer. Map another button to Left click first before changing this one.</p>
+						{/if}
+
 						{#if dirty}
 							<p class="now" in:fade={{ duration: ms(140) }}><span class="label">Will do</span>{draftAction}</p>
 						{/if}
@@ -684,7 +849,7 @@
 								snapshotKey="{deviceId}|p{selectedProfile}|{layer}|{selected.key}|set|{selected.function}|{draftSpec}"
 								isOpen={openConfirm === 'save'}
 								onopenchange={(open) => (openConfirm = open ? 'save' : openConfirm === 'save' ? null : openConfirm)}
-								disabled={!dirty || isLocked || !dataReady}
+								disabled={!dirty || isLocked || !dataReady || blockedByLeftClickGuard}
 								{busy}
 								onconfirm={() => write('keymap.set')}
 							/>
@@ -696,7 +861,7 @@
 								snapshotKey="{deviceId}|p{selectedProfile}|{layer}|{selected.key}|reset|{selected.function}"
 								isOpen={openConfirm === 'reset'}
 								onopenchange={(open) => (openConfirm = open ? 'reset' : openConfirm === 'reset' ? null : openConfirm)}
-								disabled={!canRestore || isLocked || !dataReady}
+								disabled={!canRestore || isLocked || !dataReady || restoreBlockedByLeftClickGuard}
 								{busy}
 								onconfirm={() => write('keymap.reset')}
 							/>
@@ -934,6 +1099,54 @@
 	}
 	.now .label {
 		font-weight: 500;
+	}
+	.capture-btn {
+		justify-self: start;
+	}
+	.capture-box {
+		display: grid;
+		gap: 8px;
+		padding: 10px 12px;
+		border: 1.5px solid var(--color-select);
+		border-radius: var(--radius);
+		background: var(--color-surface);
+	}
+	.capture-box:focus-visible {
+		outline: 2px solid var(--color-select);
+		outline-offset: 2px;
+	}
+	.capture-head {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 10px;
+	}
+	.capture-prompt {
+		color: var(--color-ink);
+		font-size: 12.5px;
+		font-weight: 600;
+		line-height: 1.4;
+	}
+	.capture-cancel {
+		height: 28px;
+		padding: 0 10px;
+		font-size: 12px;
+	}
+	.capture-err {
+		margin: 0;
+		color: var(--color-warn);
+		font-size: 12px;
+		line-height: 1.4;
+	}
+	.guard-note {
+		margin: 0;
+		padding: 8px 10px;
+		border: 1px solid var(--color-seam-2);
+		border-radius: var(--radius);
+		background: var(--color-surface);
+		color: var(--color-warn);
+		font-size: 12px;
+		line-height: 1.45;
 	}
 	.search {
 		position: relative;
