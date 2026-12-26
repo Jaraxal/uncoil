@@ -26,6 +26,7 @@
 	import DeskPreview, { type Hit } from '#lib/components/DeskPreview.svelte';
 	import EffectSettings from '#lib/components/EffectSettings.svelte';
 	import EffectSwatch from '#lib/components/EffectSwatch.svelte';
+	import Segmented from '#lib/components/Segmented.svelte';
 	import Slider from '#lib/components/Slider.svelte';
 	import Toggle from '#lib/components/Toggle.svelte';
 	import { EFFECTS, effectInfo, swatchFor, type LayerKind } from '#lib/effects.ts';
@@ -37,7 +38,19 @@
 		parseImportedScenes,
 		sceneMatchesConfig
 	} from '#lib/scenes.ts';
-	import { coverage, hasLight, lightsOf, markedOf, paint } from '#lib/masks.ts';
+	import {
+		KEY_GROUP_PRESETS,
+		coverage,
+		hasLight,
+		invertLights,
+		lightsForPreset,
+		lightsOf,
+		markedOf,
+		paint,
+		paintMany,
+		type KeyGroupPresetId,
+		type Light
+	} from '#lib/masks.ts';
 	import { createPreview } from '#lib/preview.svelte.ts';
 	import { daemon } from '#lib/api.ts';
 	import { pipe, loadDevices, errorText, shortName } from '#lib/daemon.svelte.ts';
@@ -215,21 +228,61 @@
 		editFor(config, target, name).set(structuredClone(remembered.get(kind) ?? effectInfo(kind)!.make()));
 	}
 
-	// Picking lights: click or drag across any devices; the first light decides add or remove.
-	let paintAdds = true;
+	// Picking lights: Brush (explicit Add / Remove) or Marquee rectangle selection, plus quick presets.
+	let selectionTool = $state<'brush' | 'marquee'>('brush');
+	let brushMode = $state<'add' | 'remove'>('add');
+	const availablePresets = $derived(KEY_GROUP_PRESETS.filter((p) => lightsForPreset(preview.state.desk, p.id).length > 0));
+	const presetActive = (presetId: KeyGroupPresetId) => {
+		if (!zone) return false;
+		const lights = lightsForPreset(preview.state.desk, presetId);
+		return lights.length > 0 && lights.every((l) => hasLight(zone.mask, l));
+	};
 	function pick(h: Hit, phase: 'start' | 'move') {
+		const add = brushMode === 'add';
 		if (phase === 'start') {
 			replacedStudio = false;
 			recordConfigChange('lighting:pick-lights');
 			const z = ensureZoneForEdit(config, { kind: 'lights' }, name);
 			if (!z) return;
-			paintAdds = !hasLight(z.mask, [h.device, h.shape]);
-			z.mask = paint(z.mask, [h.device, h.shape], paintAdds);
+			z.mask = paint(z.mask, [h.device, h.shape], add);
 			return;
 		}
 		const z = zoneFor(config, { kind: 'lights' });
 		if (!z) return;
-		z.mask = paint(z.mask, [h.device, h.shape], paintAdds);
+		z.mask = paint(z.mask, [h.device, h.shape], add);
+	}
+	function handleMarquee(lights: Light[], mode: 'replace' | 'add' | 'subtract') {
+		if (!lights.length && mode !== 'replace') return;
+		replacedStudio = false;
+		recordConfigChange('lighting:pick-lights');
+		const z = ensureZoneForEdit(config, { kind: 'lights' }, name);
+		if (!z) return;
+		if (mode === 'replace') z.mask = { kind: 'lights', lights: [...lights] };
+		else z.mask = paintMany(z.mask, lights, mode === 'add');
+	}
+	function applyPreset(presetId: KeyGroupPresetId) {
+		const lights = lightsForPreset(preview.state.desk, presetId);
+		if (!lights.length) return;
+		replacedStudio = false;
+		recordConfigChange('lighting:pick-lights');
+		const z = ensureZoneForEdit(config, { kind: 'lights' }, name);
+		if (!z) return;
+		const allOn = lights.every((l) => hasLight(z.mask, l));
+		z.mask = paintMany(z.mask, lights, !allOn);
+	}
+	function handleInvertLights() {
+		replacedStudio = false;
+		recordConfigChange('lighting:pick-lights');
+		const z = ensureZoneForEdit(config, { kind: 'lights' }, name);
+		if (!z) return;
+		z.mask = invertLights(z.mask, preview.state.desk);
+	}
+	function handleClearLights() {
+		const z = zoneFor(config, { kind: 'lights' });
+		if (!z || !lightsOf(z.mask).length) return;
+		replacedStudio = false;
+		recordConfigChange('lighting:pick-lights');
+		z.mask = { kind: 'lights', lights: [] };
 	}
 	const marked = $derived(target.kind === 'lights' && zone ? markedOf(zone.mask) : undefined);
 
@@ -657,7 +710,9 @@
 <Workspace title={pageTitle('lighting')} scope="computer" subtitle="One effect across your desk, or a different one per device. Changes apply as you make them." panelLabel="Effect settings">
 	{#snippet tools()}
 		{#if target.kind === 'lights'}
-			<span class="hint">Click or drag on the desk to pick lights</span>
+			<span class="hint">
+				{#if selectionTool === 'marquee'}Drag a box to select lights · Shift adds · Alt removes{:else}Click or drag to {brushMode === 'add' ? 'add' : 'remove'} lights{/if}
+			</span>
 		{/if}
 		<div class="history-tools" role="group" aria-label="Edit history">
 			<button class="btn-quiet history-btn" type="button" disabled={!canUndo()} title={isMac ? 'Undo (⌘Z)' : 'Undo (Ctrl+Z)'} onclick={handleUndo}>
@@ -678,9 +733,15 @@
 			chosen={chosenIds}
 			paused={preview.state.paused}
 			onpause={preview.togglePause}
-			onpick={zoned && target.kind === 'lights' ? pick : undefined}
+			selectionTool={zoned && target.kind === 'lights' ? selectionTool : 'brush'}
+			onpick={zoned && target.kind === 'lights' && selectionTool === 'brush' ? pick : undefined}
+			onmarquee={zoned && target.kind === 'lights' && selectionTool === 'marquee' ? handleMarquee : undefined}
 			ondevice={zoned && target.kind !== 'lights' ? clickDevice : undefined}
-			pickLabel={target.kind === 'lights' ? 'Your desk. Click or drag to pick lights.' : `Your desk. Click a device to give it its own effect; ${isMac ? 'Cmd-click' : 'Ctrl-click'} to add another.`}
+			pickLabel={target.kind === 'lights'
+				? selectionTool === 'marquee'
+					? 'Your desk. Drag a rectangle to select lights; Shift adds and Alt removes.'
+					: `Your desk. Click or drag to ${brushMode === 'add' ? 'add' : 'remove'} lights.`
+				: `Your desk. Click a device to give it its own effect; ${isMac ? 'Cmd-click' : 'Ctrl-click'} to add another.`}
 			onmove={handleMove}
 			onreset={handleResetArrangement}
 		/>
@@ -726,6 +787,41 @@
 				<span class="hint zones-hint">Or click a device on the desk; {isMac ? 'Cmd-click' : 'Ctrl-click'} to choose several</span>
 			{/if}
 		</div>
+		{#if target.kind === 'lights' && preview.state.desk.length > 0}
+			<div class="pick-toolkit" role="group" aria-label="Light selection tools" in:fade={{ duration: ms(120) }}>
+				<div class="pick-tool-seg">
+					<Segmented
+						label="Selection tool"
+						options={[
+							{ value: 'brush' as const, label: 'Brush' },
+							{ value: 'marquee' as const, label: 'Marquee' }
+						]}
+						value={selectionTool}
+						onchange={(t) => (selectionTool = t)}
+					/>
+				</div>
+				{#if selectionTool === 'brush'}
+					<div class="pick-mode-seg">
+						<Segmented
+							label="Brush mode"
+							options={[
+								{ value: 'add' as const, label: 'Add' },
+								{ value: 'remove' as const, label: 'Remove' }
+							]}
+							value={brushMode}
+							onchange={(m) => (brushMode = m)}
+						/>
+					</div>
+				{/if}
+				<div class="pick-presets">
+					{#each availablePresets as p (p.id)}
+						<button type="button" class="mini-chip" aria-pressed={presetActive(p.id)} onclick={() => applyPreset(p.id)}>{p.label}</button>
+					{/each}
+					<button type="button" class="mini-chip" onclick={handleInvertLights}>Invert</button>
+					<button type="button" class="mini-chip" disabled={!zone || !lightsOf(zone.mask).length} onclick={handleClearLights}>Clear</button>
+				</div>
+			</div>
+		{/if}
 	{/if}
 
 	{#if unlitDevices.length}
@@ -1093,6 +1189,59 @@
 	}
 	.zones-hint {
 		margin-left: 6px;
+	}
+	.pick-toolkit {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 8px 10px;
+		margin-top: -6px;
+		padding: 8px 10px;
+		border: var(--hair);
+		border-radius: var(--radius-lg);
+		background: var(--color-surface);
+	}
+	.pick-tool-seg {
+		width: 156px;
+		flex: none;
+	}
+	.pick-mode-seg {
+		width: 136px;
+		flex: none;
+	}
+	.pick-presets {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 5px;
+		flex: 1 1 220px;
+		min-width: 0;
+	}
+	.mini-chip {
+		height: 28px;
+		padding: 0 10px;
+		border: var(--hair-strong);
+		border-radius: 999px;
+		background: var(--color-raised);
+		color: var(--color-ink-2);
+		font-size: 12px;
+		font-weight: 500;
+		transition:
+			background-color var(--t-fast) var(--ease),
+			border-color var(--t-fast) var(--ease),
+			color var(--t-fast) var(--ease);
+	}
+	.mini-chip:hover:not(:disabled) {
+		background: var(--color-surface-2);
+		color: var(--color-ink);
+	}
+	.mini-chip[aria-pressed='true'] {
+		border-color: var(--color-select);
+		color: var(--color-ink);
+		box-shadow: inset 0 0 0 1px var(--color-select);
+	}
+	.mini-chip:disabled {
+		opacity: 0.4;
 	}
 	.override-bar {
 		display: grid;
