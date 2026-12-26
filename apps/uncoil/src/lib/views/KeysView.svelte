@@ -1,3 +1,9 @@
+<script lang="ts" module>
+	import type { Layer } from '#lib/types.ts';
+
+	const lastLayerByDevice = new Map<string, Layer>();
+</script>
+
 <script lang="ts">
 	import { onMount, untrack } from 'svelte';
 	import { fade } from 'svelte/transition';
@@ -18,18 +24,25 @@
 	import { locked } from '#lib/checks.ts';
 	import { GEL_NAMES, KEY_GROUPS, actionName, MODIFIERS, MOUSE_BUTTONS, describeFunction, gelFor, keyTitle, parseSpec, shortLabel, toSpec, type Gel, type Mapping } from '#lib/keys.ts';
 	import { ms } from '#lib/motion.ts';
-	import type { Capabilities, Config, DeskDevice, FeatureCheck, KeyMapping, Layer, WriteResult } from '#lib/types.ts';
+	import type { Capabilities, Config, DeskDevice, FeatureCheck, KeyMapping, ProfileInfo, WriteResult } from '#lib/types.ts';
 
 	let { config, deviceId }: { config: Config; deviceId: string } = $props();
 
+	const SPECIAL_FN = /^(razer|media|macro|off|power|profile|dpi|lighting|shortcut)\b/;
+
 	let desk = $state<DeskDevice[]>([]);
-	let layer = $state<Layer>('hypershift');
+	let layer = $state<Layer>('normal');
 	let caps = $state<Capabilities | null>(null);
+	let profiles = $state<ProfileInfo | null>(null);
+	let selectedProfile = $state<number | null>(null);
+	let profileNeeded = $state(false);
 	let rows = $state<KeyMapping[]>([]);
 	let normal = $state<KeyMapping[]>([]);
 	let loading = $state(false);
 	let loadError = $state<string | null>(null);
 	let selectedId = $state<number | null>(null);
+	let openConfirm = $state<'save' | 'reset' | null>(null);
+	let loadToken = 0;
 
 	let deskLoaded = $state(false);
 	onMount(() => {
@@ -51,45 +64,127 @@
 	const isMouse = $derived(device?.kind === 'mouse');
 	const word = $derived(isMouse ? 'mouse' : 'keyboard');
 
-	async function load(id: string, l: Layer) {
+	async function dumpLayer(id: string, profile: number, l: Layer, existingToken?: number) {
+		const token = existingToken ?? ++loadToken;
 		loading = true;
 		loadError = null;
+		openConfirm = null;
 		try {
-			// Capabilities first: some devices (most mice without a Hypershift button) only have the normal layer.
-			const c = caps?.id === id ? caps : await daemon<Capabilities>('capabilities', id);
-			if (!c.keymap_layers.includes(l)) {
-				caps = c;
-				layer = c.keymap_layers[0] ?? 'normal';
-				return;
-			}
 			const [r, n] = await Promise.all([
-				daemon<KeyMapping[]>('keymap.dump', id, { layer: l }),
-				l === 'normal' ? Promise.resolve(null) : daemon<KeyMapping[]>('keymap.dump', id, { layer: 'normal' })
+				daemon<KeyMapping[]>('keymap.dump', id, { layer: l, profile }),
+				l === 'normal' ? Promise.resolve(null) : daemon<KeyMapping[]>('keymap.dump', id, { layer: 'normal', profile })
 			]);
-			if (l !== layer) return;
-			caps = c;
+			if (token !== loadToken) return;
 			rows = r;
 			normal = n ?? r;
-			if (!r.some((k) => k.key === selectedId)) selectedId = (r.find((k) => k.name === 'P') ?? r[0])?.key ?? null;
+			if (!r.some((k) => k.key === selectedId)) selectedId = r[0]?.key ?? null;
 		} catch (e) {
+			if (token !== loadToken) return;
 			loadError = errorText(e);
 		} finally {
+			if (token === loadToken) loading = false;
+		}
+	}
+
+	async function initDevice(id: string) {
+		const token = ++loadToken;
+		loading = true;
+		loadError = null;
+		profileNeeded = false;
+		outcome = null;
+		openConfirm = null;
+		caps = null;
+		profiles = null;
+		selectedProfile = null;
+		rows = [];
+		normal = [];
+		selectedId = null;
+
+		const wantedLayer = lastLayerByDevice.get(id) ?? 'normal';
+		layer = wantedLayer;
+
+		try {
+			const c = await daemon<Capabilities>('capabilities', id);
+			if (token !== loadToken) return;
+			caps = c;
+
+			const effectiveLayer: Layer = c.keymap_layers.includes(wantedLayer) ? wantedLayer : (c.keymap_layers[0] ?? 'normal');
+			layer = effectiveLayer;
+			lastLayerByDevice.set(id, effectiveLayer);
+
+			let p: number;
+			if (c.features.includes('profiles')) {
+				const pInfo = await daemon<ProfileInfo>('profile.list', id);
+				if (token !== loadToken) return;
+				profiles = pInfo;
+				if (pInfo.active !== null && pInfo.ids.includes(pInfo.active)) {
+					p = pInfo.active;
+				} else if (pInfo.ids.length === 1) {
+					p = pInfo.ids[0];
+				} else if (pInfo.ids.length > 1) {
+					profileNeeded = true;
+					loading = false;
+					return;
+				} else {
+					loadError = `The ${word} did not report any onboard profiles.`;
+					loading = false;
+					return;
+				}
+			} else {
+				p = 1;
+			}
+			selectedProfile = p;
+			await dumpLayer(id, p, effectiveLayer, token);
+		} catch (e) {
+			if (token !== loadToken) return;
+			loadError = errorText(e);
 			loading = false;
 		}
 	}
-	// Only the device and the layer reload the keymap: tracking `caps` (read inside load) dumped it twice on
-	// open and again after a check run, which reset the unsaved draft.
+
+	// Only device presence and id trigger initial load: status polls rebuild the device list every 2s.
 	const present = $derived(!!device);
 	$effect(() => {
 		const id = deviceId;
-		const l = layer;
-		if (present) untrack(() => load(id, l));
+		if (present) untrack(() => initDevice(id));
 	});
+
+	function switchLayer(next: Layer) {
+		if (busy || next === layer) return;
+		layer = next;
+		lastLayerByDevice.set(deviceId, next);
+		outcome = null;
+		openConfirm = null;
+		if (selectedProfile !== null) dumpLayer(deviceId, selectedProfile, next);
+	}
+
+	function switchProfile(p: number) {
+		if (busy || !Number.isFinite(p) || p === selectedProfile) return;
+		selectedProfile = p;
+		profileNeeded = false;
+		outcome = null;
+		openConfirm = null;
+		dumpLayer(deviceId, p, layer);
+	}
 
 	const selected = $derived(rows.find((k) => k.key === selectedId) ?? null);
 	const normalById = $derived(new Map(normal.map((k) => [k.key, k.function])));
 	/** Does this key do something other than its normal job on the layer shown? */
-	const changed = (k: KeyMapping) => (layer === 'normal' ? /^(razer|media|macro|off|power|profile|dpi|lighting|shortcut)\b/.test(k.function) : normalById.get(k.key) !== k.function);
+	const changed = (k: KeyMapping) => {
+		if (layer === 'normal') {
+			if (k.default_function) return k.function !== k.default_function;
+			if (k.has_original === true) return true;
+			return SPECIAL_FN.test(k.function);
+		}
+		return normalById.get(k.key) !== k.function;
+	};
+	/** Was this key explicitly remapped by the user, separate from its category gel? */
+	const isUserChanged = (k: KeyMapping) =>
+		layer === 'normal'
+			? k.default_function
+				? k.function !== k.default_function
+				: k.has_original === true
+			: k.has_original === true && normalById.get(k.key) !== k.function;
 	const gelOf = (k: KeyMapping): Gel | null => gelFor(k.function, changed(k), deviceId);
 	const action = (k: { function: string; description: string }) => actionName(k.function, k.description, deviceId);
 	const layers = $derived(caps?.keymap_layers ?? ['normal', 'hypershift']);
@@ -118,7 +213,13 @@
 				continue;
 			}
 			const gel = gelOf(k);
-			m.set(s.name, { sub: gel ? shortLabel(k.function, deviceId) : undefined, gel: gel ?? undefined, label: `${legendFor(s.name) || 'Space'}: ${k.description}` });
+			const userChanged = isUserChanged(k);
+			m.set(s.name, {
+				sub: gel ? shortLabel(k.function, deviceId) : undefined,
+				gel: gel ?? undefined,
+				changed: userChanged,
+				label: `${legendFor(s.name) || 'Space'}: ${k.description}${userChanged ? ' (changed)' : ''}`
+			});
 		}
 		return m;
 	});
@@ -170,28 +271,64 @@
 	let busy = $state(false);
 	let outcome = $state<{ ok: boolean; text: string } | null>(null);
 	$effect(() => {
+		void deviceId;
+		void selectedProfile;
 		void selectedId;
 		void layer;
 		outcome = null;
 		query = '';
+		openConfirm = null;
 	});
 
+	const draftAction = $derived(actionName(draftSpec, describeFunction(draftSpec, deviceId), deviceId));
+	const profileStatus = $derived(
+		selectedProfile === null
+			? ''
+			: profiles?.active === selectedProfile
+				? ' (active)'
+				: profiles?.active != null
+					? ` (Profile ${profiles.active} is active)`
+					: ''
+	);
+	const targetLabel = $derived(
+		selected ? `${layer === 'hypershift' ? (isMouse ? 'Hypershift + ' : 'Fn + ') : ''}${keyName(selected)}` : ''
+	);
+	const resetTargetLabel = $derived(
+		!selected
+			? ''
+			: selected.has_original
+				? 'Recorded original'
+				: selected.default_function
+					? actionName(selected.default_function, describeFunction(selected.default_function, deviceId), deviceId)
+					: 'Original setting'
+	);
+
 	async function write(cmd: 'keymap.set' | 'keymap.reset') {
-		if (!selected) return;
+		if (!selected || selectedProfile === null) return;
+		const id = deviceId;
+		const profile = selectedProfile;
+		const currentLayer = layer;
+		const key = selected;
+		const requestedSpec = draftSpec;
+		const requestedLabel = actionName(requestedSpec, describeFunction(requestedSpec, id), id);
 		busy = true;
 		outcome = null;
 		try {
-			const args: Record<string, unknown> = { key: `#${selected.key}`, layer, write: true };
-			if (cmd === 'keymap.set') args.function = draftSpec;
-			const r = await daemon<WriteResult<KeyMapping>>(cmd, deviceId, args);
+			const args: Record<string, unknown> = { key: `#${key.key}`, layer: currentLayer, profile, write: true };
+			if (cmd === 'keymap.set') args.function = requestedSpec;
+			const r = await daemon<WriteResult<KeyMapping>>(cmd, id, args);
+			if (id !== deviceId || profile !== selectedProfile || currentLayer !== layer) return;
 			rows = rows.map((k) => (k.key === r.after.key ? r.after : k));
-			if (layer === 'normal') normal = rows;
+			if (currentLayer === 'normal') normal = rows;
 			outcome = r.unchanged
 				? { ok: true, text: 'It was already set that way.' }
 				: r.verified
-					? { ok: true, text: `Saved. The ${word} reads back: ${action(r.after)}.` }
-					: { ok: false, text: `Saved, but the ${word} reads back: ${action(r.after)}.` };
+					? { ok: true, text: `Saved on Profile ${profile}. The ${word} reads back: ${action(r.after)}.` }
+					: cmd === 'keymap.set'
+						? { ok: false, text: `Requested ${requestedLabel} on Profile ${profile}, but the ${word} reads back: ${action(r.after)}.` }
+						: { ok: false, text: `Requested restore on Profile ${profile}, but the ${word} reads back: ${action(r.after)}.` };
 		} catch (e) {
+			if (id !== deviceId || profile !== selectedProfile || currentLayer !== layer) return;
 			outcome = { ok: false, text: errorText(e) };
 		} finally {
 			busy = false;
@@ -211,18 +348,44 @@
 {:else}
 	<Workspace title={pageTitle(isMouse ? 'buttons' : 'keys')} badge={experimentalBadge(deviceId)} subtitle="Changes are saved in the {word} itself, so they keep working without uncoil." panelLabel={isMouse ? 'Selected button' : 'Selected key'}>
 		{#snippet tools()}
-			{#if layers.length > 1}
-				<div class="layer"><Segmented label="Layer" options={layerOptions} value={layer} onchange={(v) => (layer = v)} /></div>
-			{/if}
+			<div class="tool-row">
+				{#if profiles && profiles.ids.length > 1}
+					<label class="prof">
+						<span class="sr-only">Onboard profile</span>
+						<select
+							class="input"
+							value={selectedProfile === null ? '' : String(selectedProfile)}
+							disabled={busy || loading}
+							onchange={(e) => switchProfile(Number(e.currentTarget.value))}
+						>
+							{#if selectedProfile === null}
+								<option value="" disabled>Choose profile…</option>
+							{/if}
+							{#each profiles.ids as p (p)}
+								<option value={String(p)}>Profile {p}{profiles.active === p ? ' (active)' : ''}</option>
+							{/each}
+						</select>
+					</label>
+				{:else if profiles && profiles.ids.length === 1}
+					<span class="prof-tag">Profile {profiles.ids[0]}{profiles.active === profiles.ids[0] ? ' (active)' : ''}</span>
+				{/if}
+				{#if layers.length > 1}
+					<fieldset class="tool-set" disabled={busy || loading}>
+						<div class="layer"><Segmented label="Layer" options={layerOptions} value={layer} onchange={switchLayer} /></div>
+					</fieldset>
+				{/if}
+			</div>
 		{/snippet}
 
 		<div class="map" aria-busy={loading}>
 			{#if loadError}
 				<p class="outcome bad" role="alert">{loadError}</p>
+			{:else if profileNeeded}
+				<p class="note">The {word} didn’t report which profile is active. Pick a profile above to view and edit its {unit[1]}.</p>
 			{:else if !isMouse}
-				{#if board && caps}
+				{#if board && caps && selectedProfile !== null}
 					<Keyboard device={board} caps={capMap} selected={selectedId !== null ? (ledById.get(selectedId) ?? null) : null} onselect={(led) => keyByLed.has(led) && (selectedId = keyByLed.get(led)!)} />
-				{:else if deskLoaded && caps}
+				{:else if deskLoaded && caps && selectedProfile !== null}
 					<div class="keylist-wrap">
 						<p class="note">No drawing of this keyboard yet. Pick a key from the list.</p>
 						<div class="buttons keylist" role="listbox" aria-label="Keys">
@@ -239,7 +402,7 @@
 				{:else}
 					<p class="note">Loading the keyboard…</p>
 				{/if}
-			{:else}
+			{:else if selectedProfile !== null}
 				<div class="mouse-stage">
 				{#if art}
 					<MouseDiagram {art} regions={mouseRegions} onselect={(name) => (selectedId = rows.find((k) => k.name === name)?.key ?? selectedId)} />
@@ -257,6 +420,8 @@
 					{/each}
 				</div>
 				</div>
+			{:else}
+				<p class="note">Loading the mouse…</p>
 			{/if}
 		</div>
 
@@ -282,15 +447,17 @@
 		</section>
 
 		{#snippet panel()}
-			{#if selected}
-				{#key `${selected.key}-${layer}`}
+			{#if profileNeeded}
+				<p class="note">Pick a profile above first.</p>
+			{:else if selected && selectedProfile !== null}
+				{#key `${selectedProfile}-${selected.key}-${layer}`}
 					<div class="insp" in:fade={{ duration: ms(140) }}>
-						<h2 class="kname">{layer === 'hypershift' ? (isMouse ? 'Hypershift + ' : 'Fn + ') : ''}{keyName(selected)}</h2>
-						<p class="now"><span class="label">Does now</span>{action(selected)}</p>
+						<h2 class="kname">{targetLabel}</h2>
+						<p class="now"><span class="label">Does now · Profile {selectedProfile}{profileStatus}</span>{action(selected)}</p>
 
 						<CheckNotice {deviceId} {caps} features={['keymap']} {onchecks} compact />
 
-						<fieldset class="edit" disabled={isLocked}>
+						<fieldset class="edit" disabled={isLocked || loading || busy || selectedProfile === null}>
 						<div class="search">
 							<Search size={14} />
 							<input class="input" type="search" placeholder="Search keys and actions" aria-label="Search keys and actions" autocomplete="off" bind:value={query} />
@@ -323,18 +490,33 @@
 						</fieldset>
 
 						{#if dirty}
-							<p class="now" in:fade={{ duration: ms(140) }}><span class="label">Will do</span>{actionName(draftSpec, describeFunction(draftSpec, deviceId), deviceId)}</p>
+							<p class="now" in:fade={{ duration: ms(140) }}><span class="label">Will do</span>{draftAction}</p>
 						{/if}
 
 						<div class="actions">
 							<WriteButton
 								label="Save to {word}"
-								warning="This is saved in the {word}'s own memory, so it works even without uncoil. Restore original puts back what was there before."
-								disabled={!dirty || isLocked}
+								summary="Profile {selectedProfile} · {targetLabel} · {action(selected)} → {draftAction}"
+								warning="This is saved on Profile {selectedProfile} in the {word}'s own memory, so it works even without uncoil. Restore original puts back what was there before."
+								snapshotKey="{deviceId}|p{selectedProfile}|{layer}|{selected.key}|set|{selected.function}|{draftSpec}"
+								isOpen={openConfirm === 'save'}
+								onopenchange={(open) => (openConfirm = open ? 'save' : openConfirm === 'save' ? null : openConfirm)}
+								disabled={!dirty || isLocked || loading || selectedProfile === null}
 								{busy}
 								onconfirm={() => write('keymap.set')}
 							/>
-							<WriteButton quiet label="Restore original" warning="Puts back what this {unit[0]} did before uncoil changed it (or the factory setting)." disabled={isLocked} {busy} onconfirm={() => write('keymap.reset')} />
+							<WriteButton
+								quiet
+								label="Restore original"
+								summary="Profile {selectedProfile} · {targetLabel} · {action(selected)} → {resetTargetLabel}"
+								warning="Puts back what this {unit[0]} did on Profile {selectedProfile} before uncoil changed it (or the factory setting)."
+								snapshotKey="{deviceId}|p{selectedProfile}|{layer}|{selected.key}|reset|{selected.function}"
+								isOpen={openConfirm === 'reset'}
+								onopenchange={(open) => (openConfirm = open ? 'reset' : openConfirm === 'reset' ? null : openConfirm)}
+								disabled={isLocked || loading || selectedProfile === null}
+								{busy}
+								onconfirm={() => write('keymap.reset')}
+							/>
 						</div>
 						{#if outcome}
 							<p class="outcome" class:bad={!outcome.ok} role="status" in:fade={{ duration: ms(160) }}>{outcome.text}</p>
@@ -352,6 +534,40 @@
 	.loading {
 		margin: 24px 28px;
 		color: var(--color-ink-3);
+	}
+	.tool-row {
+		display: flex;
+		align-items: center;
+		gap: 10px;
+	}
+	.tool-set {
+		min-width: 0;
+		margin: 0;
+		padding: 0;
+		border: 0;
+	}
+	.tool-set:disabled {
+		opacity: 0.45;
+	}
+	.prof select {
+		height: 32px;
+		padding: 0 10px;
+	}
+	.prof-tag {
+		color: var(--color-ink-3);
+		font-size: 12px;
+		white-space: nowrap;
+	}
+	.sr-only {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		padding: 0;
+		margin: -1px;
+		overflow: hidden;
+		clip: rect(0, 0, 0, 0);
+		white-space: nowrap;
+		border: 0;
 	}
 	.layer {
 		width: 250px;

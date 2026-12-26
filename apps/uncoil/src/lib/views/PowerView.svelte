@@ -1,7 +1,7 @@
 <script lang="ts">
 	// Battery level and charging (read-only), plus the sleep timer and low battery warning, which are stored
 	// in the mouse and go through the two-step onboard write.
-	import { onMount } from 'svelte';
+	import { onMount, untrack } from 'svelte';
 	import { fade } from 'svelte/transition';
 	import Workspace from '#lib/components/Workspace.svelte';
 	import { pageTitle } from '#lib/pages.ts';
@@ -21,12 +21,17 @@
 		if (!pipe.loaded) loadDevices();
 	});
 	const device = $derived(pipe.devices.find((d) => d.id === deviceId) ?? null);
+	const present = $derived(!!device);
 
 	let caps = $state<Capabilities | null>(null);
 	let power = $state<PowerState | null>(null);
 	let loadError = $state<string | null>(null);
 	let idle = $state(300);
 	let low = $state(15);
+	let busy = $state(false);
+	let outcome = $state<{ ok: boolean; text: string } | null>(null);
+	let openConfirm = $state(false);
+	let loadToken = 0;
 
 	function adopt(p: PowerState) {
 		power = p;
@@ -34,27 +39,40 @@
 		if (p.low_battery_pct !== null) low = p.low_battery_pct;
 	}
 
-	$effect(() => {
-		if (!device) return;
+	async function loadDevice(id: string) {
+		const token = ++loadToken;
+		caps = null;
+		power = null;
 		loadError = null;
-		Promise.all([daemon<Capabilities>('capabilities', deviceId), daemon<PowerState>('power.get', deviceId)])
-			.then(([c, p]) => {
-				caps = c;
-				adopt(p);
-			})
-			.catch((e) => (loadError = errorText(e)));
+		outcome = null;
+		openConfirm = false;
+		try {
+			const [c, p] = await Promise.all([daemon<Capabilities>('capabilities', id), daemon<PowerState>('power.get', id)]);
+			if (token !== loadToken) return;
+			caps = c;
+			adopt(p);
+		} catch (e) {
+			if (token !== loadToken) return;
+			loadError = errorText(e);
+		}
+	}
+
+	// Track only presence + deviceId so 2s status polls never wipe unsaved slider drafts.
+	$effect(() => {
+		const id = deviceId;
+		if (present) untrack(() => loadDevice(id));
 	});
 
 	// The battery level moves; read it again every 30 seconds while this page is open.
 	onMount(() => {
 		const t = setInterval(async () => {
+			const id = deviceId;
 			if (!power) return;
 			try {
-				const p = await daemon<PowerState>('power.get', deviceId);
-				if (power) {
-					power.battery_pct = p.battery_pct;
-					power.charging = p.charging;
-				}
+				const p = await daemon<PowerState>('power.get', id);
+				if (id !== deviceId || !power) return;
+				power.battery_pct = p.battery_pct;
+				power.charging = p.charging;
 			} catch {
 				/* keep the last reading */
 			}
@@ -73,24 +91,47 @@
 	};
 	const pct = (v: number) => `${Math.round(v)}%`;
 
-	const dirty = $derived(!!power && ((power.idle_s !== null && idle !== power.idle_s) || (power.low_battery_pct !== null && low !== power.low_battery_pct)));
-	let busy = $state(false);
-	let outcome = $state<{ ok: boolean; text: string } | null>(null);
+	const idleChanged = $derived(!!power && power.idle_s !== null && idle !== power.idle_s);
+	const lowChanged = $derived(!!power && power.low_battery_pct !== null && low !== power.low_battery_pct);
+	const dirty = $derived(idleChanged || lowChanged);
+	const summary = $derived.by(() => {
+		if (!power || !dirty) return undefined;
+		const parts: string[] = [];
+		if (idleChanged && power.idle_s !== null) parts.push(`Sleep: ${duration(power.idle_s)} → ${duration(idle)}`);
+		if (lowChanged && power.low_battery_pct !== null) parts.push(`Low battery warning: ${pct(power.low_battery_pct)} → ${pct(low)}`);
+		return parts.join(' · ');
+	});
+
 	async function save() {
 		if (!power) return;
+		const id = deviceId;
 		busy = true;
 		outcome = null;
 		const args: Record<string, unknown> = { write: true };
-		if (power.idle_s !== null && idle !== power.idle_s) args.idle_s = idle;
-		if (power.low_battery_pct !== null && low !== power.low_battery_pct) args.low_battery_pct = low;
+		const wantedParts: string[] = [];
+		if (power.idle_s !== null && idle !== power.idle_s) {
+			args.idle_s = idle;
+			wantedParts.push(`sleeps after ${duration(idle)}`);
+		}
+		if (power.low_battery_pct !== null && low !== power.low_battery_pct) {
+			args.low_battery_pct = low;
+			wantedParts.push(`warns at ${pct(low)}`);
+		}
 		try {
-			const r = await daemon<WriteResult<PowerState>>('power.set', deviceId, args);
+			const r = await daemon<WriteResult<PowerState>>('power.set', id, args);
+			if (id !== deviceId) return;
 			adopt(r.after);
-			const back = [r.after.idle_s !== null ? `sleeps after ${duration(r.after.idle_s)}` : '', r.after.low_battery_pct !== null ? `warns at ${pct(r.after.low_battery_pct)}` : '']
-				.filter(Boolean)
-				.join(', ');
-			outcome = r.unchanged ? { ok: true, text: 'It was already set that way.' } : { ok: r.verified, text: `${r.verified ? 'Saved.' : 'Saved, but'} The mouse reads back: ${back}.` };
+			const back =
+				[r.after.idle_s !== null ? `sleeps after ${duration(r.after.idle_s)}` : '', r.after.low_battery_pct !== null ? `warns at ${pct(r.after.low_battery_pct)}` : '']
+					.filter(Boolean)
+					.join(', ') || 'nothing';
+			outcome = r.unchanged
+				? { ok: true, text: 'It was already set that way.' }
+				: r.verified
+					? { ok: true, text: `Saved. The mouse reads back: ${back}.` }
+					: { ok: false, text: `Requested ${wantedParts.join(', ')}, but the mouse reads back: ${back}.` };
 		} catch (e) {
+			if (id !== deviceId) return;
 			outcome = { ok: false, text: errorText(e) };
 		} finally {
 			busy = false;
@@ -126,7 +167,7 @@
 
 				<section class="card" aria-labelledby="sleep-title">
 					<h2 id="sleep-title" class="section-title">Sleep and warning</h2>
-					<fieldset disabled={isLocked}>
+					<fieldset disabled={isLocked || busy}>
 						{#if power.idle_s !== null && power.idle_range}
 							<Slider
 								label="Sleep after"
@@ -137,7 +178,7 @@
 								format={duration}
 								ends={[duration(power.idle_range[0]), duration(power.idle_range[1])]}
 								hint="How long the mouse waits without moving before it goes to sleep to save battery."
-								disabled={isLocked}
+								disabled={isLocked || busy}
 							/>
 						{/if}
 						{#if power.low_battery_pct !== null && power.low_battery_range}
@@ -150,11 +191,21 @@
 								format={pct}
 								ends={[pct(power.low_battery_range[0]), pct(power.low_battery_range[1])]}
 								hint="The mouse shows its low battery warning when the battery drops to this level."
-								disabled={isLocked}
+								disabled={isLocked || busy}
 							/>
 						{/if}
 					</fieldset>
-					<WriteButton label="Save to mouse" warning="These are saved in the mouse's own memory. Move the sliders back and save again to undo." disabled={!dirty || isLocked} {busy} onconfirm={save} />
+					<WriteButton
+						label="Save to mouse"
+						{summary}
+						warning="These are saved in the mouse's own memory. Move the sliders back and save again to undo."
+						snapshotKey="{deviceId}|power|{power.idle_s ?? ''}:{power.low_battery_pct ?? ''}|{idle}:{low}"
+						isOpen={openConfirm}
+						onopenchange={(open) => (openConfirm = open)}
+						disabled={!dirty || isLocked}
+						{busy}
+						onconfirm={save}
+					/>
 					{#if outcome}<p class="outcome" class:bad={!outcome.ok} role="status" in:fade={{ duration: ms(160) }}>{outcome.text}</p>{/if}
 				</section>
 			</div>

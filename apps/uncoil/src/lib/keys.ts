@@ -188,6 +188,11 @@ export function shortLabel(spec: string, device?: string | null): string {
 	if (head === 'razer') return (device ? RAZER_CAPS[device]?.[Number(n)] : undefined) ?? `Rz${n}`;
 	if (head === 'dpi') return 'DPI';
 	if (head === 'profile') return 'Prof';
+	if (head === 'shortcut') return 'Scroll';
+	if (head === 'media') return 'Media';
+	if (head === 'macro') return 'Macro';
+	if (head === 'lighting') return 'Light';
+	if (head === 'power') return 'Power';
 	return head;
 }
 
@@ -221,18 +226,22 @@ const MEDIA_KEYS = new Set(['MUTE', 'VOLUME_UP', 'VOLUME_DOWN']);
 const RAZER_GEL: Record<string, Record<number, Gel>> = { [BLACKWIDOW]: BW_GEL };
 
 /**
- * Which gel a mapping carries, or null for a key doing its ordinary job. `changed` says the mapping differs
- * from what the key does normally (on the Fn layer: differs from the normal layer).
+ * Which category gel a mapping carries, or null for a key doing its ordinary job. `changed` says the mapping
+ * differs from what the key does normally (on the Fn layer: differs from the normal layer); user-edited
+ * state is carried separately (for example `Cap.changed`).
  */
 export function gelFor(spec: string, changed: boolean, device?: string | null): Gel | null {
 	if (!changed) return null;
 	const [head, n] = spec.trim().split(/\s+/);
 	if (head === 'razer') return (device ? RAZER_GEL[device]?.[Number(n)] : undefined) ?? 'system';
-	if (head === 'power' || head === 'profile' || head === 'dpi') return 'system';
+	if (head === 'power' || head === 'profile' || head === 'dpi' || head === 'shortcut') return 'system';
 	if (head === 'lighting') return 'light';
 	if (head === 'media' || head === 'macro') return 'media';
 	const m = parseSpec(spec);
-	if (m.type === 'key' && MEDIA_KEYS.has(m.key) && !m.mods.length) return 'media';
+	if (m.type === 'key' && !m.mods.length) {
+		if (MEDIA_KEYS.has(m.key)) return 'media';
+		if (m.key === 'POWER') return 'system';
+	}
 	return 'yours';
 }
 

@@ -34,6 +34,8 @@
 	let picked = $state(false);
 	let busy = $state(false);
 	let outcome = $state<{ ok: boolean; text: string } | null>(null);
+	let openConfirm = $state<'save' | 'restore' | null>(null);
+	let loadToken = 0;
 
 	onMount(() => {
 		if (!pipe.loaded) loadDevices();
@@ -60,23 +62,31 @@
 
 	const formatNum = (t: number) => `${Math.floor(t / 10)}.${t % 10}`;
 	const formatMm = (t: number) => `${formatNum(t)} mm`;
+	const pluralKeys = (n: number) => `${n} ${n === 1 ? 'key' : 'keys'}`;
 
-	async function load(id: string, profile: number | null) {
+	async function load(id: string, profile: number | null): Promise<boolean> {
+		const token = ++loadToken;
 		loading = true;
 		loadError = null;
 		try {
 			const c = caps?.id === id ? caps : await daemon<Capabilities>('capabilities', id);
+			if (token !== loadToken) return false;
 			const d = await daemon<ActuationDump>('actuation.dump', id, profile !== null ? { profile } : {});
+			if (token !== loadToken) return false;
 			caps = c;
 			dump = d;
 			selectedProfile = d.profile;
 			const valid = new Set(d.keys.map((k) => k.key));
 			const kept = new Set([...selectedIds].filter((k) => valid.has(k)));
 			if (kept.size !== selectedIds.size) selectedIds = kept;
+			return true;
 		} catch (e) {
+			if (token !== loadToken) return false;
 			loadError = errorText(e);
+			if (dump && dump.profile !== selectedProfile) selectedProfile = dump.profile;
+			return false;
 		} finally {
-			loading = false;
+			if (token === loadToken) loading = false;
 		}
 	}
 
@@ -84,17 +94,22 @@
 	$effect(() => {
 		const id = deviceId;
 		if (present) {
+			caps = null;
+			dump = null;
 			selectedIds = new Set();
 			selectedProfile = null;
 			outcome = null;
+			openConfirm = null;
 			untrack(() => load(id, null));
 		}
 	});
 
 	function switchProfile(p: number) {
+		if (loading || busy || !Number.isFinite(p) || p === pinnedProfile) return;
 		selectedProfile = p;
 		outcome = null;
 		picked = false;
+		openConfirm = null;
 		load(deviceId, p);
 	}
 
@@ -152,6 +167,7 @@
 			m.set(s.name, {
 				sub: formatNum(k.press_tenths),
 				gel: differs ? 'yours' : undefined,
+				changed: differs,
 				label: `${legendFor(s.name) || 'Space'}: ${formatMm(k.press_tenths)}${differs ? ' (differs from most keys)' : ''}`
 			});
 		}
@@ -159,6 +175,7 @@
 	});
 
 	function toggleKey(id: number) {
+		if (loading || busy) return;
 		if (scope !== 'per_key') {
 			scope = 'per_key';
 			selectedIds = new Set([id]);
@@ -169,18 +186,23 @@
 			selectedIds = next;
 		}
 		outcome = null;
+		openConfirm = null;
 	}
 
 	function selectOutlier(id: number) {
+		if (loading || busy) return;
 		scope = 'per_key';
 		selectedIds = new Set([id]);
 		outcome = null;
+		openConfirm = null;
 	}
 
 	function changeScope(next: Scope) {
+		if (loading || busy) return;
 		scope = next;
 		outcome = null;
 		picked = false;
+		openConfirm = null;
 	}
 
 	const targetRows = $derived(scope === 'all' ? rows : rows.filter((k) => selectedIds.has(k.key)));
@@ -212,10 +234,23 @@
 		picked = true;
 	}
 
-	function typedMm(e: Event) {
-		const raw = (e.currentTarget as HTMLInputElement).value;
-		const v = Number(raw);
-		if (Number.isFinite(v)) setDraftMm(v);
+	function inputMm(e: Event) {
+		const el = e.currentTarget as HTMLInputElement;
+		const trimmed = el.value.trim();
+		if (trimmed === '' || el.validity.badInput) return;
+		if (!/^\d+\.\d$/.test(trimmed)) return;
+		const v = Number(trimmed);
+		if (Number.isFinite(v) && v >= minTenths / 10 && v <= maxTenths / 10) setDraftMm(v);
+	}
+
+	function commitMm(e: Event) {
+		const el = e.currentTarget as HTMLInputElement;
+		const trimmed = el.value.trim();
+		if (trimmed !== '' && !el.validity.badInput) {
+			const v = Number(trimmed);
+			if (Number.isFinite(v)) setDraftMm(v);
+		}
+		el.value = (draftTenths / 10).toFixed(1);
 	}
 
 	const ambiguousRows = $derived(targetRows.filter((k) => k.ambiguous_original));
@@ -229,10 +264,19 @@
 		return `${targetRows.length} keys selected`;
 	});
 
-	const pinnedProfile = $derived(dump?.profile ?? selectedProfile ?? 1);
+	const pinnedProfile = $derived<number | null>(dump?.profile ?? selectedProfile);
+	const profileStatus = $derived(
+		pinnedProfile === null
+			? ''
+			: dump?.active_profile === pinnedProfile
+				? ' (active)'
+				: dump && dump.active_profile !== null
+					? ` (Profile ${dump.active_profile} is active)`
+					: ''
+	);
 	const saveWarning = $derived.by(() => {
 		const who = scope === 'all' ? `all ${rows.length} keys` : targetRows.length <= 4 ? targetRows.map(keyName).join(', ') : `${targetRows.length} selected keys`;
-		return `Saves ${formatMm(draftTenths)} to ${who} on Profile ${pinnedProfile} in the keyboard's onboard memory. Restore original undoes keys changed by uncoil.`;
+		return `Saves ${formatMm(draftTenths)} to ${who} on Profile ${pinnedProfile ?? '?'} in the keyboard's onboard memory. Restore original undoes keys changed by uncoil.`;
 	});
 	const restoreWarning = $derived.by(() => {
 		const list = restorableRows
@@ -240,12 +284,21 @@
 			.map((k) => `${keyName(k)} (${k.original_press_tenths ? formatMm(k.original_press_tenths) : 'recorded'})`)
 			.join(', ');
 		const extra = restorableRows.length > 8 ? ` and ${restorableRows.length - 8} more` : '';
-		return `Restores ${restorableRows.length} key(s) on Profile ${pinnedProfile} to their exact recorded original values: ${list}${extra}. Keys uncoil never changed stay untouched.`;
+		return `Restores ${pluralKeys(restorableRows.length)} on Profile ${pinnedProfile ?? '?'} to their exact recorded original values: ${list}${extra}. Keys uncoil never changed stay untouched.`;
 	});
+
+	const saveSummary = $derived(
+		pinnedProfile !== null ? `Profile ${pinnedProfile} · ${targetTitle} · ${currentLabel} → ${formatMm(draftTenths)}` : undefined
+	);
+	const restoreSummary = $derived(
+		pinnedProfile !== null ? `Profile ${pinnedProfile} · ${pluralKeys(restorableRows.length)} · ${currentLabel} → Recorded original` : undefined
+	);
 
 	async function sendWrite(cmd: 'actuation.set' | 'actuation.reset') {
 		if (!dump || !targetRows.length) return;
+		const id = deviceId;
 		const profile = dump.profile;
+		const intendedTenths = draftTenths;
 		busy = true;
 		outcome = null;
 		try {
@@ -255,31 +308,59 @@
 				keys: scope === 'all' ? [] : targetRows.map((k) => `#${k.key}`),
 				write: true
 			};
-			if (cmd === 'actuation.set') args.tenths = draftTenths;
-			const r = await daemon<ActuationWriteResult>(cmd, deviceId, args);
+			if (cmd === 'actuation.set') args.tenths = intendedTenths;
+			const r = await daemon<ActuationWriteResult>(cmd, id, args);
+			if (id !== deviceId) return;
 			if (!r.verified || r.partial_error) {
-				await load(deviceId, profile);
+				const refreshed = await load(id, profile);
+				const refreshNote = refreshed ? 'Refreshed from keyboard.' : `Refresh from keyboard failed${loadError ? ` (${loadError})` : ''}.`;
 				outcome = {
 					ok: false,
-					text: `Incomplete write on Profile ${r.profile}: ${r.applied_keys.length} applied, ${r.unchanged_keys.length} unchanged, ${r.unknown_keys.length} unknown.${r.partial_error ? ` ${r.partial_error}` : ''} Refreshed from keyboard.`
+					text: `Incomplete write on Profile ${r.profile}: ${r.applied_keys.length} applied, ${r.unchanged_keys.length} unchanged, ${r.unknown_keys.length} unknown.${r.partial_error ? ` ${r.partial_error}` : ''} ${refreshNote}`
 				};
 				return;
 			}
 			const afterMap = new Map(r.after.map((k) => [k.key, k]));
-			dump = { ...dump, keys: dump.keys.map((k) => afterMap.get(k.key) ?? k) };
+			if (dump?.profile === profile) {
+				dump = { ...dump, keys: dump.keys.map((k) => afterMap.get(k.key) ?? k) };
+			}
 			picked = false;
 			if (r.unchanged) {
 				outcome = { ok: true, text: 'Already set that way. Nothing written.' };
-			} else if (cmd === 'actuation.reset') {
+				return;
+			}
+			const appliedSet = new Set(r.applied_keys);
+			const appliedAfter = r.after.filter((k) => appliedSet.has(k.key));
+			const afterVals = [...new Set(appliedAfter.map((k) => k.press_tenths))].sort((a, b) => a - b);
+			if (cmd === 'actuation.reset') {
 				const skipNote = r.skipped_keys.length ? ` (${r.skipped_keys.length} untouched)` : '';
-				outcome = { ok: true, text: `Restored ${r.applied_keys.length} key(s) on Profile ${r.profile}${skipNote} and read back.` };
+				const readBackNote =
+					afterVals.length === 1
+						? ` Read back ${formatMm(afterVals[0])}.`
+						: afterVals.length > 1
+							? ` Read back ${formatNum(afterVals[0])}–${formatMm(afterVals[afterVals.length - 1])}.`
+							: '';
+				outcome = { ok: true, text: `Restored ${pluralKeys(r.applied_keys.length)} on Profile ${r.profile}${skipNote}.${readBackNote}` };
 			} else {
-				outcome = { ok: true, text: `Saved ${formatMm(draftTenths)} to ${r.applied_keys.length} key(s) on Profile ${r.profile} and read back.` };
+				const allMatch = appliedAfter.length === r.applied_keys.length && afterVals.length === 1 && afterVals[0] === intendedTenths;
+				if (allMatch) {
+					outcome = { ok: true, text: `Saved on Profile ${r.profile}. Read back ${formatMm(afterVals[0])} on ${pluralKeys(r.applied_keys.length)}.` };
+				} else {
+					const readBack =
+						afterVals.length === 1
+							? formatMm(afterVals[0])
+							: afterVals.length > 1
+								? `${formatNum(afterVals[0])}–${formatMm(afterVals[afterVals.length - 1])}`
+								: 'no matching read-back values';
+					outcome = { ok: false, text: `Requested ${formatMm(intendedTenths)} on Profile ${r.profile}, but ${pluralKeys(r.applied_keys.length)} read back ${readBack}.` };
+				}
 			}
 		} catch (e) {
+			if (id !== deviceId) return;
 			const msg = errorText(e);
-			await load(deviceId, profile);
-			outcome = { ok: false, text: `${msg} Refreshed from keyboard before retrying.` };
+			const refreshed = await load(id, profile);
+			const refreshNote = refreshed ? 'Refreshed from keyboard before retrying.' : `Refresh from keyboard also failed${loadError ? ` (${loadError})` : ''}.`;
+			outcome = { ok: false, text: `${msg} ${refreshNote}` };
 		} finally {
 			busy = false;
 		}
@@ -299,7 +380,7 @@
 	>
 		{#snippet tools()}
 			<div class="tool-row">
-				{#if dump && dump.profiles.length > 1}
+				{#if dump && dump.profiles.length > 1 && pinnedProfile !== null}
 					<label class="prof">
 						<span class="sr-only">Onboard profile</span>
 						<select class="input" value={pinnedProfile} disabled={busy || loading} onchange={(e) => switchProfile(Number(e.currentTarget.value))}>
@@ -308,18 +389,22 @@
 							{/each}
 						</select>
 					</label>
+				{:else if dump && dump.profiles.length === 1}
+					<span class="prof-tag">Profile {dump.profiles[0]}{dump.active_profile === dump.profiles[0] ? ' (active)' : ''}</span>
 				{/if}
-				<div class="scope">
-					<Segmented
-						label="Scope"
-						options={[
-							{ value: 'all' as const, label: 'All keys' },
-							{ value: 'per_key' as const, label: 'Per key' }
-						]}
-						value={scope}
-						onchange={changeScope}
-					/>
-				</div>
+				<fieldset class="scope-set" disabled={loading || busy}>
+					<div class="scope">
+						<Segmented
+							label="Scope"
+							options={[
+								{ value: 'all' as const, label: 'All keys' },
+								{ value: 'per_key' as const, label: 'Per key' }
+							]}
+							value={scope}
+							onchange={changeScope}
+						/>
+					</div>
+				</fieldset>
 			</div>
 		{/snippet}
 
@@ -380,7 +465,7 @@
 						</button>
 					{/each}
 				</div>
-			{:else if rows.length}
+			{:else if rows.length && pinnedProfile !== null}
 				<p class="empty">Every editable key on Profile {pinnedProfile} shares the same actuation point.</p>
 			{/if}
 		</section>
@@ -390,10 +475,20 @@
 				<div class="head-row">
 					<h2 class="kname">{targetTitle}</h2>
 					{#if scope === 'per_key' && selectedIds.size > 0}
-						<button type="button" class="clear-btn" onclick={() => (selectedIds = new Set())}>Clear selection</button>
+						<button
+							type="button"
+							class="clear-btn"
+							disabled={loading || busy}
+							onclick={() => {
+								selectedIds = new Set();
+								openConfirm = null;
+							}}
+						>
+							Clear selection
+						</button>
 					{/if}
 				</div>
-				<p class="now"><span class="label">Current on Profile {pinnedProfile}</span>{currentLabel}</p>
+				<p class="now"><span class="label">{pinnedProfile !== null ? `Current on Profile ${pinnedProfile}${profileStatus}` : 'Current'}</span>{currentLabel}</p>
 
 				<CheckNotice {deviceId} {caps} features={['actuation']} {onchecks} compact />
 
@@ -401,7 +496,7 @@
 					<p class="note">Click keys on the diagram (or press Space/Enter) to select one or more keys.</p>
 				{/if}
 
-				<fieldset class="edit" disabled={isLocked || busy || targetRows.length === 0}>
+				<fieldset class="edit" disabled={isLocked || loading || busy || targetRows.length === 0}>
 					<div class="slider-row">
 						<div class="sl">
 							<Slider
@@ -411,7 +506,7 @@
 								step={stepTenths / 10}
 								format={(v) => `${v.toFixed(1)} mm`}
 								ends={['Earlier', 'Deeper']}
-								disabled={isLocked || busy || targetRows.length === 0}
+								disabled={isLocked || loading || busy || targetRows.length === 0}
 								bind:value={() => draftTenths / 10, setDraftMm}
 							/>
 						</div>
@@ -423,7 +518,9 @@
 							max={maxTenths / 10}
 							step={stepTenths / 10}
 							value={(draftTenths / 10).toFixed(1)}
-							onchange={typedMm}
+							oninput={inputMm}
+							onchange={commitMm}
+							onblur={commitMm}
 						/>
 					</div>
 					{#if isMixed && !picked}
@@ -436,16 +533,30 @@
 				</fieldset>
 
 				{#if ambiguousRows.length > 0}
-					<p class="note">Automatic restore skips {ambiguousRows.length} {ambiguousRows.length === 1 ? 'key' : 'keys'} because an earlier write ended ambiguously.</p>
+					<p class="note">Automatic restore skips {pluralKeys(ambiguousRows.length)} because an earlier write ended ambiguously.</p>
 				{/if}
 
 				<div class="actions">
-					<WriteButton label="Save to keyboard" warning={saveWarning} disabled={!dirty || isLocked} {busy} onconfirm={() => sendWrite('actuation.set')} />
+					<WriteButton
+						label="Save to keyboard"
+						summary={saveSummary}
+						warning={saveWarning}
+						snapshotKey="{deviceId}|p{pinnedProfile ?? ''}|{scope}|{[...selectedIds].sort((a, b) => a - b).join(',')}|set|{draftTenths}|{currentLabel}"
+						isOpen={openConfirm === 'save'}
+						onopenchange={(open) => (openConfirm = open ? 'save' : openConfirm === 'save' ? null : openConfirm)}
+						disabled={!dirty || isLocked || loading || !dump}
+						{busy}
+						onconfirm={() => sendWrite('actuation.set')}
+					/>
 					<WriteButton
 						quiet
 						label="Restore original"
+						summary={restoreSummary}
 						warning={restoreWarning}
-						disabled={restorableRows.length === 0 || isLocked}
+						snapshotKey="{deviceId}|p{pinnedProfile ?? ''}|{scope}|{[...selectedIds].sort((a, b) => a - b).join(',')}|reset|{restorableRows.map((k) => `${k.key}:${k.press_tenths}`).join(',')}"
+						isOpen={openConfirm === 'restore'}
+						onopenchange={(open) => (openConfirm = open ? 'restore' : openConfirm === 'restore' ? null : openConfirm)}
+						disabled={restorableRows.length === 0 || isLocked || loading || !dump}
 						{busy}
 						onconfirm={() => sendWrite('actuation.reset')}
 					/>
@@ -472,6 +583,20 @@
 	.prof select {
 		height: 32px;
 		padding: 0 10px;
+	}
+	.prof-tag {
+		color: var(--color-ink-3);
+		font-size: 12px;
+		white-space: nowrap;
+	}
+	.scope-set {
+		min-width: 0;
+		margin: 0;
+		padding: 0;
+		border: 0;
+	}
+	.scope-set:disabled {
+		opacity: 0.45;
 	}
 	.scope {
 		width: 190px;
@@ -639,8 +764,11 @@
 		text-decoration: underline;
 		cursor: pointer;
 	}
-	.clear-btn:hover {
+	.clear-btn:hover:not(:disabled) {
 		color: var(--color-ink);
+	}
+	.clear-btn:disabled {
+		opacity: 0.45;
 	}
 	.now {
 		display: grid;

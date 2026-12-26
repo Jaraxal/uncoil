@@ -1,8 +1,9 @@
 <script lang="ts">
-	// DPI, polling rate and the scroll wheel. The current DPI is live (sent as you drag, never stored, like
-	// pressing the mouse's DPI button). DPI stages, the polling rate and the scroll wheel settings are stored in
-	// the mouse, so they go through the two-step onboard write and report what the mouse read back.
-	import { onMount } from 'svelte';
+	// DPI, polling rate and the scroll wheel. On `nostore` mice the current DPI is live (sent as you drag,
+	// never stored, like pressing the mouse's DPI button); on `varstore` mice it goes through the two-step
+	// onboard write. DPI stages, the polling rate and the scroll wheel settings are stored in the mouse, so
+	// they go through the two-step onboard write and report what the mouse read back.
+	import { onDestroy, onMount, untrack } from 'svelte';
 	import { fade } from 'svelte/transition';
 	import { Plus, X } from '@lucide/svelte';
 	import Workspace from '#lib/components/Workspace.svelte';
@@ -25,22 +26,48 @@
 		if (!pipe.loaded) loadDevices();
 	});
 	const device = $derived(pipe.devices.find((d) => d.id === deviceId) ?? null);
+	const present = $derived(!!device);
+	const hasPerf = $derived(!!device && (device.features.includes('dpi') || device.features.includes('poll_rate')));
+	const hasScrollFeature = $derived(!!device && device.features.includes('scroll'));
 
 	let caps = $state<Capabilities | null>(null);
 	let perf = $state<PerformanceState | null>(null);
 	let scroll = $state<ScrollState | null>(null);
+	let sawPrecision = $state(false);
 	let loadError = $state<string | null>(null);
+	let openConfirm = $state<'dpi' | 'poll' | 'stages' | 'scroll' | null>(null);
+	let loadToken = 0;
 
 	// Drafts, reset from what the mouse reports.
-	let dpi = $state(800);
+	let dpiX = $state(800);
+	let dpiY = $state(800);
+	let dpiLinked = $state(true);
 	let stages = $state<Dpi[]>([]);
 	let active = $state(1);
 	let linked = $state(true);
 	let poll = $state<number>(1000);
 
+	type Outcome = { ok: boolean; text: string } | null;
+	let liveTimer: ReturnType<typeof setTimeout> | undefined;
+	let liveError = $state<string | null>(null);
+	let dpiBusy = $state(false);
+	let dpiOutcome = $state<Outcome>(null);
+	let stagesBusy = $state(false);
+	let stagesOutcome = $state<Outcome>(null);
+	let pollBusy = $state(false);
+	let pollOutcome = $state<Outcome>(null);
+	let scrollBusy = $state(false);
+	let scrollOutcome = $state<Outcome>(null);
+
+	const fmt = (d: Dpi) => (d.x === d.y ? `${d.x}` : `${d.x}×${d.y}`);
+
 	function adopt(p: PerformanceState, parts: { live?: boolean; stages?: boolean; poll?: boolean } = { live: true, stages: true, poll: true }) {
 		perf = p;
-		if (parts.live && p.dpi) dpi = p.dpi.x;
+		if (parts.live && p.dpi) {
+			dpiX = p.dpi.x;
+			dpiY = p.dpi.y;
+			dpiLinked = p.dpi.x === p.dpi.y;
+		}
 		if (parts.stages && p.stages) {
 			stages = p.stages.list.map((s) => ({ ...s }));
 			active = p.stages.active;
@@ -49,21 +76,43 @@
 		if (parts.poll && p.poll_hz !== null) poll = p.poll_hz;
 	}
 
-	$effect(() => {
-		if (!device) return;
+	async function loadDevice(id: string, wantPerf: boolean, wantScroll: boolean) {
+		const token = ++loadToken;
+		clearTimeout(liveTimer);
+		caps = null;
+		perf = null;
+		scroll = null;
+		sawPrecision = false;
 		loadError = null;
-		const has = (f: Feature) => device.features.includes(f);
-		Promise.all([
-			daemon<Capabilities>('capabilities', deviceId),
-			has('dpi') || has('poll_rate') ? daemon<PerformanceState>('performance.get', deviceId) : null,
-			has('scroll') ? daemon<ScrollState>('scroll.get', deviceId) : null
-		])
-			.then(([c, p, sc]) => {
-				caps = c;
-				if (p) adopt(p);
-				if (sc) adoptScroll(sc);
-			})
-			.catch((e) => (loadError = errorText(e)));
+		liveError = null;
+		dpiOutcome = null;
+		stagesOutcome = null;
+		pollOutcome = null;
+		scrollOutcome = null;
+		openConfirm = null;
+
+		try {
+			const [c, p, sc] = await Promise.all([
+				daemon<Capabilities>('capabilities', id),
+				wantPerf ? daemon<PerformanceState>('performance.get', id) : Promise.resolve(null),
+				wantScroll ? daemon<ScrollState>('scroll.get', id) : Promise.resolve(null)
+			]);
+			if (token !== loadToken) return;
+			caps = c;
+			if (p) adopt(p);
+			if (sc) adoptScroll(sc);
+		} catch (e) {
+			if (token !== loadToken) return;
+			loadError = errorText(e);
+		}
+	}
+
+	// Track presence + feature booleans instead of the whole `device` object so 2s status polls never wipe drafts.
+	$effect(() => {
+		const id = deviceId;
+		const p = hasPerf;
+		const sc = hasScrollFeature;
+		if (present) untrack(() => loadDevice(id, p, sc));
 	});
 
 	const features = $derived((['dpi', 'poll_rate', 'scroll'] as Feature[]).filter((f) => device?.features.includes(f)));
@@ -74,30 +123,94 @@
 
 	const min = $derived(perf?.dpi_min ?? 100);
 	const max = $derived(perf?.dpi_max ?? 30000);
+	const dpiStep = $derived(caps?.dpi_step ?? 50);
+	const isStoredDpi = $derived(caps?.dpi_storage === 'varstore');
 	const clamp = (v: number) => Math.min(max, Math.max(min, Math.round(v)));
 
-	// ---- live DPI: sent ~120 ms after the last change, no confirm ----------------------------------------
-	let liveTimer: ReturnType<typeof setTimeout> | undefined;
-	let liveError = $state<string | null>(null);
+	function setDpiLinked(on: boolean) {
+		dpiLinked = on;
+		if (on) dpiY = dpiX;
+	}
+	function setBothDpi(v: number) {
+		const c = clamp(v);
+		dpiX = c;
+		dpiY = c;
+	}
+	const dpiDirty = $derived(!!perf?.dpi && (dpiX !== perf.dpi.x || dpiY !== perf.dpi.y));
+
+	// ---- live DPI (`nostore`): sent ~120 ms after the last change, no confirm -----------------------------
+	onDestroy(() => clearTimeout(liveTimer));
 	$effect(() => {
-		const v = dpi;
-		if (!perf?.dpi || dpiLocked || v === perf.dpi.x) return;
+		const x = dpiX;
+		const y = dpiY;
+		const id = deviceId;
+		const stored = isStoredDpi;
+		const hasCaps = !!caps;
+		const curX = perf?.dpi?.x;
+		const curY = perf?.dpi?.y;
+		const lockedNow = dpiLocked;
 		clearTimeout(liveTimer);
+		if (!hasCaps || stored || curX === undefined || curY === undefined || lockedNow || (x === curX && y === curY)) return;
 		liveTimer = setTimeout(async () => {
 			try {
-				const p = await daemon<PerformanceState>('performance.set', deviceId, { dpi: { x: v, y: v } });
+				const p = await daemon<PerformanceState>('performance.set', id, { dpi: { x, y } });
+				if (id !== deviceId) return;
 				if (perf) perf.dpi = p.dpi;
 				liveError = null;
 			} catch (e) {
+				if (id !== deviceId) return;
 				liveError = errorText(e);
 			}
 		}, 120);
 	});
-	function typedDpi(e: Event) {
+
+	function typedDpi(axis: 'x' | 'y' | 'both', e: Event) {
 		const el = e.currentTarget as HTMLInputElement;
-		const v = Number(el.value);
-		if (Number.isFinite(v) && el.value !== '') dpi = clamp(v);
-		el.value = String(dpi);
+		const trimmed = el.value.trim();
+		const current = axis === 'y' ? dpiY : dpiX;
+		if (trimmed === '' || el.validity.badInput) {
+			el.value = String(current);
+			return;
+		}
+		const v = Number(trimmed);
+		if (!Number.isFinite(v)) {
+			el.value = String(current);
+			return;
+		}
+		const c = clamp(v);
+		if (axis === 'both') {
+			dpiX = c;
+			dpiY = c;
+		} else if (axis === 'x') {
+			dpiX = c;
+		} else {
+			dpiY = c;
+		}
+		el.value = String(c);
+	}
+
+	async function saveDpi() {
+		if (!perf?.dpi) return;
+		const id = deviceId;
+		const requested: Dpi = { x: dpiX, y: dpiY };
+		dpiBusy = true;
+		dpiOutcome = null;
+		try {
+			const r = await daemon<WriteResult<PerformanceState>>('performance.set', id, { dpi: requested, write: true });
+			if (id !== deviceId) return;
+			adopt(r.after, { live: true });
+			const back = r.after.dpi ? `${fmt(r.after.dpi)} DPI` : 'no DPI reading';
+			dpiOutcome = r.unchanged
+				? { ok: true, text: 'It was already set that way.' }
+				: r.verified
+					? { ok: true, text: `Saved. The mouse reads back ${back}.` }
+					: { ok: false, text: `Requested ${fmt(requested)} DPI, but the mouse reads back ${back}.` };
+		} catch (e) {
+			if (id !== deviceId) return;
+			dpiOutcome = { ok: false, text: errorText(e) };
+		} finally {
+			dpiBusy = false;
+		}
 	}
 
 	// ---- stages -------------------------------------------------------------------------------------------
@@ -106,7 +219,8 @@
 	const stagesValid = $derived(stages.length > 0 && stages.every((s) => valid(s.x) && valid(s.y)));
 	const stagesDirty = $derived(!!perf?.stages && (active !== perf.stages.active || JSON.stringify(stages) !== JSON.stringify(perf.stages.list)));
 	function setStage(i: number, axis: 'x' | 'y' | 'both', raw: string) {
-		const v = raw === '' ? NaN : Math.round(Number(raw));
+		const trimmed = raw.trim();
+		const v = trimmed === '' ? NaN : Math.round(Number(trimmed));
 		stages = stages.map((s, j) => (j !== i ? s : axis === 'both' ? { x: v, y: v } : { ...s, [axis]: v }));
 	}
 	function addStage() {
@@ -125,20 +239,25 @@
 		if (on) stages = stages.map((s) => ({ x: s.x, y: s.x }));
 	}
 
-	const fmt = (d: Dpi) => (d.x === d.y ? `${d.x}` : `${d.x}×${d.y}`);
-	type Outcome = { ok: boolean; text: string } | null;
-	let stagesBusy = $state(false);
-	let stagesOutcome = $state<Outcome>(null);
 	async function saveStages() {
+		const id = deviceId;
+		const requestedList = $state.snapshot(stages);
+		const requestedActive = active;
 		stagesBusy = true;
 		stagesOutcome = null;
 		try {
-			const r = await daemon<WriteResult<PerformanceState>>('performance.set', deviceId, { stages: { active, list: $state.snapshot(stages) }, write: true });
+			const r = await daemon<WriteResult<PerformanceState>>('performance.set', id, { stages: { active: requestedActive, list: requestedList }, write: true });
+			if (id !== deviceId) return;
 			adopt(r.after, { live: true, stages: true });
 			const st = r.after.stages;
 			const back = st ? `${st.list.map(fmt).join(', ')} DPI, stage ${st.active} active` : 'no stages';
-			stagesOutcome = r.unchanged ? { ok: true, text: 'It was already set that way.' } : { ok: r.verified, text: `${r.verified ? 'Saved.' : 'Saved, but'} The mouse reads back ${back}.` };
+			stagesOutcome = r.unchanged
+				? { ok: true, text: 'It was already set that way.' }
+				: r.verified
+					? { ok: true, text: `Saved. The mouse reads back ${back}.` }
+					: { ok: false, text: `Requested ${requestedList.map(fmt).join(', ')} DPI (stage ${requestedActive} active), but the mouse reads back ${back}.` };
 		} catch (e) {
+			if (id !== deviceId) return;
 			stagesOutcome = { ok: false, text: errorText(e) };
 		} finally {
 			stagesBusy = false;
@@ -148,18 +267,22 @@
 	// ---- polling rate ---------------------------------------------------------------------------------
 	const pollOptions = $derived((perf?.poll_rates ?? []).map((hz) => ({ value: String(hz), label: String(hz) })));
 	const pollDirty = $derived(perf?.poll_hz !== null && perf?.poll_hz !== undefined && poll !== perf.poll_hz);
-	let pollBusy = $state(false);
-	let pollOutcome = $state<Outcome>(null);
 	async function savePoll() {
+		const id = deviceId;
+		const requested = poll;
 		pollBusy = true;
 		pollOutcome = null;
 		try {
-			const r = await daemon<WriteResult<PerformanceState>>('performance.set', deviceId, { poll_hz: poll, write: true });
+			const r = await daemon<WriteResult<PerformanceState>>('performance.set', id, { poll_hz: requested, write: true });
+			if (id !== deviceId) return;
 			adopt(r.after, { poll: true });
 			pollOutcome = r.unchanged
 				? { ok: true, text: 'It was already set that way.' }
-				: { ok: r.verified, text: `${r.verified ? 'Saved.' : 'Saved, but'} The mouse reads back ${r.after.poll_hz ?? 'nothing'} Hz.` };
+				: r.verified
+					? { ok: true, text: `Saved. The mouse reads back ${r.after.poll_hz ?? 'nothing'} Hz.` }
+					: { ok: false, text: `Requested ${requested} Hz, but the mouse reads back ${r.after.poll_hz ?? 'nothing'} Hz.` };
 		} catch (e) {
+			if (id !== deviceId) return;
 			pollOutcome = { ok: false, text: errorText(e) };
 		} finally {
 			pollBusy = false;
@@ -168,11 +291,17 @@
 
 	// ---- scroll wheel ---------------------------------------------------------------------------------
 	type ScrollMode = 'tactile' | 'free_spin' | 'precision_tactile';
+	const SCROLL_LABELS: Record<ScrollMode, string> = {
+		tactile: 'Tactile',
+		free_spin: 'Free spin',
+		precision_tactile: 'Precision tactile'
+	};
 	let mode = $state<ScrollMode>('tactile');
 	let accel = $state(false);
 	let reel = $state(false);
 	function adoptScroll(sc: ScrollState) {
 		scroll = sc;
+		if (sc.mode === 'precision_tactile') sawPrecision = true;
 		if (sc.mode !== null) mode = sc.mode;
 		if (sc.acceleration !== null) accel = sc.acceleration;
 		if (sc.smart_reel !== null) reel = sc.smart_reel;
@@ -188,48 +317,56 @@
 		return out;
 	});
 	const scrollDirty = $derived(Object.keys(scrollChanges).length > 0);
-	const MODES = $derived<{ value: ScrollMode; label: string }[]>(
-		scroll?.mode === 'precision_tactile'
-			? [
-					{ value: 'tactile', label: 'Tactile' },
-					{ value: 'free_spin', label: 'Free spin' },
-					{ value: 'precision_tactile', label: 'Precision tactile' }
-				]
-			: [
-					{ value: 'tactile', label: 'Tactile' },
-					{ value: 'free_spin', label: 'Free spin' }
-				]
-	);
+	const MODES = $derived.by(() => {
+		const base: ScrollMode[] = caps?.scroll_modes?.length ? [...caps.scroll_modes] : ['tactile', 'free_spin'];
+		if ((scroll?.mode === 'precision_tactile' || sawPrecision) && !base.includes('precision_tactile')) {
+			base.push('precision_tactile');
+		}
+		return base.map((value) => ({ value, label: SCROLL_LABELS[value] }));
+	});
 	const onOff = (b: boolean) => (b ? 'on' : 'off');
 	function scrollModeWords(m: ScrollMode) {
 		if (m === 'tactile') return 'tactile';
 		if (m === 'precision_tactile') return 'precision tactile';
 		return 'free spin';
 	}
-	function scrollText(sc: ScrollState) {
+	function scrollText(sc: Partial<ScrollState>) {
 		const parts: string[] = [];
-		if (sc.mode !== null) parts.push(scrollModeWords(sc.mode));
-		if (sc.acceleration !== null) parts.push(`acceleration ${onOff(sc.acceleration)}`);
-		if (sc.smart_reel !== null) parts.push(`Smart Reel ${onOff(sc.smart_reel)}`);
+		if (sc.mode !== null && sc.mode !== undefined) parts.push(scrollModeWords(sc.mode));
+		if (sc.acceleration !== null && sc.acceleration !== undefined) parts.push(`acceleration ${onOff(sc.acceleration)}`);
+		if (sc.smart_reel !== null && sc.smart_reel !== undefined) parts.push(`Smart Reel ${onOff(sc.smart_reel)}`);
 		return parts.join(', ') || 'nothing';
 	}
-	let scrollBusy = $state(false);
-	let scrollOutcome = $state<Outcome>(null);
 	async function saveScroll() {
+		const id = deviceId;
+		const changes = $state.snapshot(scrollChanges);
 		scrollBusy = true;
 		scrollOutcome = null;
 		try {
-			const r = await daemon<WriteResult<ScrollState>>('scroll.set', deviceId, { ...$state.snapshot(scrollChanges), write: true });
+			const r = await daemon<WriteResult<ScrollState>>('scroll.set', id, { ...changes, write: true });
+			if (id !== deviceId) return;
 			adoptScroll(r.after);
 			scrollOutcome = r.unchanged
 				? { ok: true, text: 'It was already set that way.' }
-				: { ok: r.verified, text: `${r.verified ? 'Saved.' : 'Saved, but'} The mouse reads back ${scrollText(r.after)}.` };
+				: r.verified
+					? { ok: true, text: `Saved. The mouse reads back ${scrollText(r.after)}.` }
+					: { ok: false, text: `Requested ${scrollText(changes)}, but the mouse reads back ${scrollText(r.after)}.` };
 		} catch (e) {
+			if (id !== deviceId) return;
 			scrollOutcome = { ok: false, text: errorText(e) };
 		} finally {
 			scrollBusy = false;
 		}
 	}
+
+	const dpiSummary = $derived(perf?.dpi ? `Current DPI · ${fmt(perf.dpi)} → ${fmt({ x: dpiX, y: dpiY })}` : undefined);
+	const pollSummary = $derived(perf?.poll_hz != null ? `Polling rate · ${perf.poll_hz} Hz → ${poll} Hz` : undefined);
+	const stagesSummary = $derived(
+		perf?.stages
+			? `DPI stages · ${perf.stages.list.map(fmt).join(', ')} (stage ${perf.stages.active}) → ${stagesValid ? `${stages.map(fmt).join(', ')} (stage ${active})` : 'invalid'}`
+			: undefined
+	);
+	const scrollSummary = $derived(scroll && scrollDirty ? `Scroll wheel · ${scrollText(scrollChanges)}` : undefined);
 </script>
 
 {#if !pipe.loaded}
@@ -241,7 +378,9 @@
 		title={pageTitle('performance')}
 		badge={experimentalBadge(deviceId)}
 		subtitle={perf
-			? `The current DPI changes right away and isn't stored. DPI stages${hasScroll ? ', the polling rate and the scroll wheel settings are' : ' and the polling rate are'} saved in the mouse, so they keep working without uncoil.`
+			? isStoredDpi
+				? `DPI, DPI stages${hasScroll ? ', the polling rate and the scroll wheel settings are' : ' and the polling rate are'} saved in the mouse, so they keep working without uncoil.`
+				: `The current DPI changes right away and isn't stored. DPI stages${hasScroll ? ', the polling rate and the scroll wheel settings are' : ' and the polling rate are'} saved in the mouse, so they keep working without uncoil.`
 			: 'The scroll wheel settings are saved in the mouse, so they keep working without uncoil.'}
 	>
 		{#if loadError}
@@ -252,14 +391,42 @@
 				{#if perf?.dpi}
 					<section class="card live" aria-labelledby="live-title">
 						<h2 id="live-title" class="section-title">Current DPI</h2>
-						<fieldset disabled={dpiLocked}>
-							<div class="dpi-row">
-								<div class="slider"><Slider label="DPI" bind:value={dpi} {min} {max} step={50} ends={['Slower pointer', 'Faster pointer']} disabled={dpiLocked} /></div>
-								<input class="input num" type="number" aria-label="DPI" {min} {max} step="50" value={dpi} onchange={typedDpi} />
-							</div>
+						<fieldset disabled={dpiLocked || dpiBusy}>
+							<Toggle label="Same DPI for X and Y" bind:checked={() => dpiLinked, setDpiLinked} />
+							{#if dpiLinked}
+								<div class="dpi-row">
+									<div class="slider"><Slider label="DPI" bind:value={() => dpiX, setBothDpi} {min} {max} step={dpiStep} ends={['Slower pointer', 'Faster pointer']} disabled={dpiLocked || dpiBusy} /></div>
+									<input class="input num" type="number" aria-label="DPI" {min} {max} step={dpiStep} value={dpiX} onchange={(e) => typedDpi('both', e)} onblur={(e) => typedDpi('both', e)} />
+								</div>
+							{:else}
+								<div class="dpi-row">
+									<div class="slider"><Slider label="DPI X" bind:value={dpiX} {min} {max} step={dpiStep} ends={['Slower', 'Faster']} disabled={dpiLocked || dpiBusy} /></div>
+									<input class="input num" type="number" aria-label="DPI X" {min} {max} step={dpiStep} value={dpiX} onchange={(e) => typedDpi('x', e)} onblur={(e) => typedDpi('x', e)} />
+								</div>
+								<div class="dpi-row">
+									<div class="slider"><Slider label="DPI Y" bind:value={dpiY} {min} {max} step={dpiStep} ends={['Slower', 'Faster']} disabled={dpiLocked || dpiBusy} /></div>
+									<input class="input num" type="number" aria-label="DPI Y" {min} {max} step={dpiStep} value={dpiY} onchange={(e) => typedDpi('y', e)} onblur={(e) => typedDpi('y', e)} />
+								</div>
+							{/if}
 						</fieldset>
-						<p class="hint">Changes as you drag. It isn't saved: pressing the mouse's DPI button or reconnecting it goes back to a stage.</p>
-						{#if liveError}<p class="outcome bad" role="alert">{liveError}</p>{/if}
+						{#if isStoredDpi}
+							<p class="hint">Saved in this mouse's own memory, so changes apply after you confirm.</p>
+							<WriteButton
+								label="Save to mouse"
+								summary={dpiSummary}
+								warning="This DPI is saved in the mouse's own memory. Change it back and save again to undo."
+								snapshotKey="{deviceId}|dpi|{perf.dpi.x}x{perf.dpi.y}|{dpiX}x{dpiY}"
+								isOpen={openConfirm === 'dpi'}
+								onopenchange={(open) => (openConfirm = open ? 'dpi' : openConfirm === 'dpi' ? null : openConfirm)}
+								disabled={!dpiDirty || dpiLocked}
+								busy={dpiBusy}
+								onconfirm={saveDpi}
+							/>
+							{#if dpiOutcome}<p class="outcome" class:bad={!dpiOutcome.ok} role="status" in:fade={{ duration: ms(160) }}>{dpiOutcome.text}</p>{/if}
+						{:else}
+							<p class="hint">Changes as you drag. It isn't saved: pressing the mouse's DPI button or reconnecting it goes back to a stage.</p>
+							{#if liveError}<p class="outcome bad" role="alert">{liveError}</p>{/if}
+						{/if}
 					</section>
 				{/if}
 
@@ -267,10 +434,20 @@
 					<section class="card poll" aria-labelledby="poll-title">
 						<h2 id="poll-title" class="section-title">Polling rate</h2>
 						<p class="hint">How many times a second (Hz) the mouse reports its position to the PC. Higher is smoother but uses more CPU{device.connection !== 'wired' ? ' and battery' : ''}.</p>
-						<fieldset disabled={pollLocked}>
+						<fieldset disabled={pollLocked || pollBusy}>
 							<Segmented label="Polling rate" options={pollOptions} value={String(poll)} onchange={(v) => (poll = Number(v))} />
 						</fieldset>
-						<WriteButton label="Save to mouse" warning="The polling rate is saved in the mouse's own memory. Pick another rate and save again to change it back." disabled={!pollDirty || pollLocked} busy={pollBusy} onconfirm={savePoll} />
+						<WriteButton
+							label="Save to mouse"
+							summary={pollSummary}
+							warning="The polling rate is saved in the mouse's own memory. Pick another rate and save again to change it back."
+							snapshotKey="{deviceId}|poll|{perf?.poll_hz ?? ''}|{poll}"
+							isOpen={openConfirm === 'poll'}
+							onopenchange={(open) => (openConfirm = open ? 'poll' : openConfirm === 'poll' ? null : openConfirm)}
+							disabled={!pollDirty || pollLocked}
+							busy={pollBusy}
+							onconfirm={savePoll}
+						/>
 						{#if pollOutcome}<p class="outcome" class:bad={!pollOutcome.ok} role="status" in:fade={{ duration: ms(160) }}>{pollOutcome.text}</p>{/if}
 					</section>
 				{/if}
@@ -279,7 +456,7 @@
 					<section class="card stages" aria-labelledby="stages-title">
 						<h2 id="stages-title" class="section-title">DPI stages</h2>
 						<p class="hint">The mouse's DPI button steps through these. The chosen stage is the one it starts on.</p>
-						<fieldset disabled={dpiLocked}>
+						<fieldset disabled={dpiLocked || stagesBusy}>
 							<Toggle label="Same DPI for X and Y" bind:checked={() => linked, setLinked} />
 							<div class="rows" role="radiogroup" aria-label="Active stage">
 								<div class="row head" class:split={!linked} aria-hidden="true">
@@ -291,10 +468,10 @@
 											<span class="dot" aria-hidden="true"></span>Stage {i + 1}
 										</button>
 										{#if linked}
-											<input class="input num" class:bad={!valid(s.x)} type="number" aria-label="Stage {i + 1} DPI" {min} {max} step="50" value={Number.isFinite(s.x) ? s.x : ''} oninput={(e) => setStage(i, 'both', e.currentTarget.value)} />
+											<input class="input num" class:bad={!valid(s.x)} type="number" aria-label="Stage {i + 1} DPI" {min} {max} step={dpiStep} value={Number.isFinite(s.x) ? s.x : ''} oninput={(e) => setStage(i, 'both', e.currentTarget.value)} />
 										{:else}
-											<input class="input num" class:bad={!valid(s.x)} type="number" aria-label="Stage {i + 1} DPI X" {min} {max} step="50" value={Number.isFinite(s.x) ? s.x : ''} oninput={(e) => setStage(i, 'x', e.currentTarget.value)} />
-											<input class="input num" class:bad={!valid(s.y)} type="number" aria-label="Stage {i + 1} DPI Y" {min} {max} step="50" value={Number.isFinite(s.y) ? s.y : ''} oninput={(e) => setStage(i, 'y', e.currentTarget.value)} />
+											<input class="input num" class:bad={!valid(s.x)} type="number" aria-label="Stage {i + 1} DPI X" {min} {max} step={dpiStep} value={Number.isFinite(s.x) ? s.x : ''} oninput={(e) => setStage(i, 'x', e.currentTarget.value)} />
+											<input class="input num" class:bad={!valid(s.y)} type="number" aria-label="Stage {i + 1} DPI Y" {min} {max} step={dpiStep} value={Number.isFinite(s.y) ? s.y : ''} oninput={(e) => setStage(i, 'y', e.currentTarget.value)} />
 										{/if}
 										<button type="button" class="remove" aria-label="Remove stage {i + 1}" title="Remove stage" disabled={stages.length <= 1} onclick={() => removeStage(i)}><X size={15} /></button>
 									</div>
@@ -307,7 +484,11 @@
 						</fieldset>
 						<WriteButton
 							label="Save to mouse"
+							summary={stagesSummary}
 							warning="The stages are saved in the mouse's own memory, and the mouse switches to the chosen stage. Change them and save again to undo."
+							snapshotKey="{deviceId}|stages|{perf.stages.active}:{perf.stages.list.map(fmt).join(',')}|{active}:{stages.map((s) => `${s.x}x${s.y}`).join(',')}"
+							isOpen={openConfirm === 'stages'}
+							onopenchange={(open) => (openConfirm = open ? 'stages' : openConfirm === 'stages' ? null : openConfirm)}
 							disabled={!stagesDirty || !stagesValid || dpiLocked}
 							busy={stagesBusy}
 							onconfirm={saveStages}
@@ -319,7 +500,7 @@
 				{#if scroll && hasScroll}
 					<section class="card scroll" aria-labelledby="scroll-title">
 						<h2 id="scroll-title" class="section-title">Scroll wheel</h2>
-						<fieldset disabled={scrollLocked}>
+						<fieldset disabled={scrollLocked || scrollBusy}>
 							{#if scroll.mode !== null}
 								<Segmented label="Scroll mode" options={MODES} value={mode} onchange={(v) => (mode = v)} />
 								<p class="hint">Tactile scrolls in steps you can feel. Free spin lets the wheel spin on by itself. The mouse's scroll mode button switches it too.</p>
@@ -333,7 +514,11 @@
 						</fieldset>
 						<WriteButton
 							label="Save to mouse"
+							summary={scrollSummary}
 							warning="The scroll wheel settings are saved in the mouse's own memory. Change them back and save again to undo."
+							snapshotKey="{deviceId}|scroll|{scroll.mode ?? ''}:{scroll.acceleration ?? ''}:{scroll.smart_reel ?? ''}|{JSON.stringify(scrollChanges)}"
+							isOpen={openConfirm === 'scroll'}
+							onopenchange={(open) => (openConfirm = open ? 'scroll' : openConfirm === 'scroll' ? null : openConfirm)}
 							disabled={!scrollDirty || scrollLocked}
 							busy={scrollBusy}
 							onconfirm={saveScroll}
