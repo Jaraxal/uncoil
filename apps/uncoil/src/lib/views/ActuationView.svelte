@@ -15,7 +15,7 @@
 	import { locked } from '#lib/checks.ts';
 	import { keyTitle } from '#lib/keys.ts';
 	import { ms } from '#lib/motion.ts';
-	import type { ActuationDump, ActuationWriteResult, Capabilities, Config, DeskDevice, FeatureCheck, KeyActuation, ProfileInfo } from '#lib/types.ts';
+	import type { ActuationCapabilities, ActuationDump, ActuationWriteResult, Capabilities, Config, DeskDevice, FeatureCheck, KeyActuation, ProfileInfo } from '#lib/types.ts';
 
 	type Scope = 'all' | 'per_key';
 	let { config, deviceId }: { config: Config; deviceId: string } = $props();
@@ -23,6 +23,7 @@
 	let desk = $state<DeskDevice[]>([]);
 	let deskLoaded = $state(false);
 	let caps = $state<Capabilities | null>(null);
+	let lastActCaps = $state<ActuationCapabilities | null>(null);
 	let profiles = $state<ProfileInfo | null>(null);
 	let profileNeeded = $state(false);
 	let dump = $state<ActuationDump | null>(null);
@@ -40,6 +41,7 @@
 	let outcome = $state<{ ok: boolean; text: string } | null>(null);
 	let openConfirm = $state<'save' | 'restore' | null>(null);
 	let loadToken = 0;
+	let loadedFor = '';
 
 	onMount(() => {
 		if (!pipe.loaded) loadDevices();
@@ -57,7 +59,7 @@
 	});
 
 	const device = $derived(pipe.devices.find((d) => d.id === deviceId) ?? null);
-	const actCaps = $derived(caps?.actuation ?? null);
+	const actCaps = $derived(caps?.actuation ?? lastActCaps);
 	const minTenths = $derived(actCaps?.min_tenths ?? 1);
 	const maxTenths = $derived(actCaps?.max_tenths ?? 27);
 	const stepTenths = $derived(actCaps?.step_tenths ?? 1);
@@ -74,11 +76,14 @@
 		loadError = null;
 		openConfirm = null;
 		picked = false;
-		dump = null;
+		if (profile !== null && profile !== dump?.profile) {
+			dump = null;
+		}
 		try {
 			const c = caps?.id === id ? caps : await daemon<Capabilities>('capabilities', id);
 			if (token !== loadToken) return false;
 			caps = c;
+			if (c.actuation) lastActCaps = c.actuation;
 			let targetProfile = profile;
 			if (targetProfile === null && c.features.includes('profiles')) {
 				const pInfo = await daemon<ProfileInfo>('profile.list', id);
@@ -121,8 +126,11 @@
 	const present = $derived(!!device);
 	$effect(() => {
 		const id = deviceId;
-		if (present) {
+		if (id !== loadedFor) {
+			loadedFor = id;
+			loadToken++;
 			caps = null;
+			lastActCaps = null;
 			profiles = null;
 			profileNeeded = false;
 			dump = null;
@@ -131,7 +139,19 @@
 			selectedProfile = null;
 			outcome = null;
 			openConfirm = null;
+			busy = false;
+			loading = false;
+		}
+		if (present) {
+			caps = null;
+			openConfirm = null;
 			untrack(() => load(id, null));
+		} else {
+			loadToken++;
+			caps = null;
+			openConfirm = null;
+			busy = false;
+			loading = false;
 		}
 	});
 
@@ -359,8 +379,9 @@
 	async function sendWrite(cmd: 'actuation.set' | 'actuation.reset') {
 		const isReset = cmd === 'actuation.reset';
 		const submitRows = isReset ? restorableRows : targetRows;
-		if (!dump || !submitRows.length) return;
+		if (!dump || !submitRows.length || !caps || !present) return;
 		const id = deviceId;
+		const tokenAtStart = loadToken;
 		const profile = dump.profile;
 		const intendedTenths = draftTenths;
 		busy = true;
@@ -375,9 +396,10 @@
 			};
 			if (cmd === 'actuation.set') args.tenths = intendedTenths;
 			const r = await daemon<ActuationWriteResult>(cmd, id, args);
-			if (id !== deviceId) return;
+			if (id !== deviceId || tokenAtStart !== loadToken) return;
 			if (!r.verified || r.partial_error) {
 				const refreshed = await load(id, profile);
+				if (id !== deviceId) return;
 				const refreshNote = refreshed ? 'Refreshed from keyboard.' : `Refresh from keyboard failed${loadError ? ` (${loadError})` : ''}.`;
 				outcome = {
 					ok: false,
@@ -422,13 +444,14 @@
 				}
 			}
 		} catch (e) {
-			if (id !== deviceId) return;
+			if (id !== deviceId || tokenAtStart !== loadToken) return;
 			const msg = errorText(e);
 			const refreshed = await load(id, profile);
+			if (id !== deviceId) return;
 			const refreshNote = refreshed ? 'Refreshed from keyboard before retrying.' : `Refresh from keyboard also failed${loadError ? ` (${loadError})` : ''}.`;
 			outcome = { ok: false, text: `${msg} ${refreshNote}` };
 		} finally {
-			busy = false;
+			if (id === deviceId && tokenAtStart === loadToken) busy = false;
 		}
 	}
 </script>
@@ -486,7 +509,7 @@
 				<button type="button" class="btn-quiet" disabled={loading || busy} onclick={() => load(deviceId, selectedProfile)}>Retry</button>
 			{:else if profileNeeded}
 				<p class="note">The keyboard didn’t report which profile is active. Pick a profile above to view and edit actuation points.</p>
-			{:else if board && caps && dump}
+			{:else if board && actCaps && dump}
 				<Keyboard
 					device={board}
 					caps={capMap}
@@ -494,7 +517,7 @@
 					selectedKeys={scope === 'per_key' ? selectedShapeNames : undefined}
 					onselect={(led) => keyByLed.has(led) && toggleKey(keyByLed.get(led)!)}
 				/>
-			{:else if deskLoaded && caps && dump}
+			{:else if deskLoaded && actCaps && dump}
 				<div class="keylist-wrap">
 					<p class="note">No drawing of this keyboard yet. Pick keys from the list.</p>
 					<div class="keylist" role="listbox" aria-label="Actuation keys" aria-multiselectable={scope === 'per_key'}>
@@ -698,7 +721,7 @@
 					<p class="note">Click keys on the diagram (or press Space/Enter) to select one or more keys.</p>
 				{/if}
 
-				<fieldset class="edit" disabled={isLocked || loading || busy || targetRows.length === 0}>
+				<fieldset class="edit" disabled={isLocked || loading || busy || !caps || !present || targetRows.length === 0}>
 					<div class="slider-row">
 						<div class="sl">
 							<Slider
@@ -708,7 +731,7 @@
 								step={stepTenths / 10}
 								format={(v) => `${v.toFixed(1)} mm`}
 								ends={['Earlier', 'Deeper']}
-								disabled={isLocked || loading || busy || targetRows.length === 0}
+								disabled={isLocked || loading || busy || !caps || !present || targetRows.length === 0}
 								bind:value={() => draftTenths / 10, setDraftMm}
 							/>
 						</div>
@@ -746,7 +769,7 @@
 						snapshotKey="{deviceId}|p{pinnedProfile ?? ''}|{scope}|{[...selectedIds].sort((a, b) => a - b).join(',')}|set|{draftTenths}|{currentLabel}"
 						isOpen={openConfirm === 'save'}
 						onopenchange={(open) => (openConfirm = open ? 'save' : openConfirm === 'save' ? null : openConfirm)}
-						disabled={!dirty || isLocked || loading || !dump}
+						disabled={!dirty || isLocked || loading || !dump || !caps || !present}
 						{busy}
 						onconfirm={() => sendWrite('actuation.set')}
 					/>
@@ -758,7 +781,7 @@
 						snapshotKey="{deviceId}|p{pinnedProfile ?? ''}|{scope}|{[...selectedIds].sort((a, b) => a - b).join(',')}|reset|{restorableRows.map((k) => `${k.key}:${k.press_tenths}`).join(',')}"
 						isOpen={openConfirm === 'restore'}
 						onopenchange={(open) => (openConfirm = open ? 'restore' : openConfirm === 'restore' ? null : openConfirm)}
-						disabled={restorableRows.length === 0 || isLocked || loading || !dump}
+						disabled={restorableRows.length === 0 || isLocked || loading || !dump || !caps || !present}
 						{busy}
 						onconfirm={() => sendWrite('actuation.reset')}
 					/>

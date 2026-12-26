@@ -11,7 +11,7 @@
 	import Workspace from '#lib/components/Workspace.svelte';
 	import { pageTitle } from '#lib/pages.ts';
 	import Segmented from '#lib/components/Segmented.svelte';
-	import WriteButton from '#lib/components/WriteButton.svelte';
+	import WriteReviewDrawer, { type StagedWriteItem, type StagedWriteOutcome } from '#lib/components/WriteReviewDrawer.svelte';
 	import PipeUnavailable from '#lib/components/PipeUnavailable.svelte';
 	import Keyboard, { legendFor, type Cap } from '#lib/components/Keyboard.svelte';
 	import MouseDiagram from '#lib/components/MouseDiagram.svelte';
@@ -19,7 +19,7 @@
 	import { mouseArt } from '#lib/art/mice.ts';
 	import CheckNotice from '#lib/components/CheckNotice.svelte';
 	import { daemon, getDesk } from '#lib/api.ts';
-	import { pipe, loadDevices, errorText, experimentalBadge } from '#lib/daemon.svelte.ts';
+	import { pipe, loadDevices, errorText, experimentalBadge, shortName } from '#lib/daemon.svelte.ts';
 	import { deskSources } from '#lib/state.svelte.ts';
 	import { locked } from '#lib/checks.ts';
 	import {
@@ -44,7 +44,11 @@
 		type Mapping
 	} from '#lib/keys.ts';
 	import { ms } from '#lib/motion.ts';
-	import type { Capabilities, Config, DeskDevice, FeatureCheck, KeyMapping, ProfileInfo, WriteResult } from '#lib/types.ts';
+	import type { Capabilities, Config, DeskDevice, DeviceKind, Feature, FeatureCheck, KeyInfo, KeyMapping, ProfileInfo, WriteResult } from '#lib/types.ts';
+
+	type StagedKeyEdit =
+		| { kind: 'set'; spec: string; key: KeyMapping }
+		| { kind: 'reset'; key: KeyMapping };
 
 	let { config, deviceId }: { config: Config; deviceId: string } = $props();
 	const isMac = typeof navigator !== 'undefined' && /Mac/i.test(navigator.userAgent);
@@ -65,8 +69,14 @@
 	let loading = $state(false);
 	let loadError = $state<string | null>(null);
 	let selectedId = $state<number | null>(null);
-	let openConfirm = $state<'save' | 'reset' | null>(null);
+	let staged = $state<Map<number, StagedKeyEdit>>(new Map());
+	let batchResults = $state<StagedWriteOutcome[] | null>(null);
 	let loadToken = 0;
+	let loadedFor = '';
+	let lastKind = $state<DeviceKind | undefined>(undefined);
+	let lastFeatures = $state<Feature[]>([]);
+	let lastDeviceName = $state('');
+	let lastKeys = $state<KeyInfo[]>([]);
 
 	let deskLoaded = $state(false);
 	onMount(() => {
@@ -85,20 +95,29 @@
 	});
 
 	const device = $derived(pipe.devices.find((d) => d.id === deviceId) ?? null);
-	const isMouse = $derived((device?.kind ?? caps?.kind) === 'mouse');
+	const present = $derived(!!device);
+	const kind = $derived(device?.kind ?? caps?.kind ?? lastKind);
+	const features = $derived(device?.features ?? caps?.features ?? lastFeatures);
+	const isMouse = $derived(kind === 'mouse');
 	const word = $derived(isMouse ? 'mouse' : 'keyboard');
+	const deviceLabel = $derived(shortName(device?.name ?? caps?.name ?? lastDeviceName) || word);
+	const keyInfos = $derived(caps?.keys ?? lastKeys);
 
 	async function dumpLayer(id: string, profile: number, l: Layer, existingToken?: number) {
 		const token = existingToken ?? ++loadToken;
 		const prevSelected = selectedId;
+		const switchingTarget = loadedProfile !== profile || loadedLayer !== l;
 		loading = true;
 		loadError = null;
-		openConfirm = null;
-		rows = [];
-		normal = [];
-		selectedId = null;
-		loadedProfile = null;
-		loadedLayer = null;
+		if (switchingTarget) {
+			staged = new Map();
+			batchResults = null;
+			rows = [];
+			normal = [];
+			selectedId = null;
+			loadedProfile = null;
+			loadedLayer = null;
+		}
 		try {
 			const [r, n] = await Promise.all([
 				daemon<KeyMapping[]>('keymap.dump', id, { layer: l, profile }),
@@ -124,17 +143,7 @@
 		loading = true;
 		loadError = null;
 		profileNeeded = false;
-		outcome = null;
-		openConfirm = null;
 		caps = null;
-		profiles = null;
-		selectedProfile = null;
-		loadedProfile = null;
-		loadedLayer = null;
-		hasLoaded = false;
-		rows = [];
-		normal = [];
-		selectedId = null;
 
 		const wantedLayer = lastLayerByDevice.get(id) ?? 'normal';
 		layer = wantedLayer;
@@ -143,6 +152,10 @@
 			const c = await daemon<Capabilities>('capabilities', id);
 			if (token !== loadToken) return;
 			caps = c;
+			lastKind = c.kind;
+			lastFeatures = [...c.features];
+			lastDeviceName = c.name;
+			lastKeys = c.keys;
 
 			const effectiveLayer: Layer = c.keymap_layers.includes(wantedLayer) ? wantedLayer : (c.keymap_layers[0] ?? 'normal');
 			layer = effectiveLayer;
@@ -179,27 +192,67 @@
 	}
 
 	// Only device presence and id trigger initial load: status polls rebuild the device list every 2s.
-	const present = $derived(!!device);
 	$effect(() => {
 		const id = deviceId;
-		if (present) untrack(() => initDevice(id));
+		if (id !== loadedFor) {
+			loadedFor = id;
+			loadToken++;
+			caps = null;
+			hasLoaded = false;
+			lastKind = undefined;
+			lastFeatures = [];
+			lastDeviceName = '';
+			lastKeys = [];
+			profiles = null;
+			selectedProfile = null;
+			loadedProfile = null;
+			loadedLayer = null;
+			profileNeeded = false;
+			rows = [];
+			normal = [];
+			selectedId = null;
+			staged = new Map();
+			batchResults = null;
+			loadError = null;
+			loading = false;
+			busy = false;
+			capturing = false;
+			heldMods = [];
+			captureError = null;
+		}
+		if (present) {
+			const dev = untrack(() => device);
+			if (dev) {
+				lastKind = dev.kind;
+				lastFeatures = [...dev.features];
+				lastDeviceName = dev.name;
+			}
+			untrack(() => initDevice(id));
+		} else {
+			loadToken++;
+			caps = null;
+			loading = false;
+			busy = false;
+			staged = new Map();
+			capturing = false;
+			heldMods = [];
+			captureError = null;
+		}
 	});
 
 	function switchLayer(next: Layer) {
-		if (busy || (next === layer && !loadError)) return;
+		if (busy || staged.size > 0 || (next === layer && !loadError)) return;
 		layer = next;
 		lastLayerByDevice.set(deviceId, next);
-		outcome = null;
-		openConfirm = null;
+		batchResults = null;
 		if (selectedProfile !== null) dumpLayer(deviceId, selectedProfile, next);
 	}
 
 	function switchProfile(p: number) {
-		if (busy || !Number.isFinite(p) || (p === selectedProfile && !loadError)) return;
+		if (busy || staged.size > 0 || !Number.isFinite(p) || (p === selectedProfile && !loadError)) return;
 		selectedProfile = p;
 		profileNeeded = false;
-		outcome = null;
-		openConfirm = null;
+		batchResults = null;
 		dumpLayer(deviceId, p, layer);
 	}
 
@@ -222,11 +275,41 @@
 		k.original_function
 			? k.function !== k.original_function
 			: layer === 'normal' && !!k.default_function && k.function !== k.default_function;
+	function resetTargetSpec(k: KeyMapping): string | null {
+		if (k.has_original) return k.original_function ?? null;
+		if (layer === 'normal' && k.default_function) return k.default_function;
+		return null;
+	}
+	function stagedTargetLabel(edit: StagedKeyEdit): string {
+		if (edit.kind === 'set') return actionName(edit.spec, describeFunction(edit.spec, deviceId), deviceId);
+		if (edit.key.has_original) {
+			return edit.key.original_function
+				? actionName(edit.key.original_function, describeFunction(edit.key.original_function, deviceId), deviceId)
+				: 'Recorded original';
+		}
+		if (edit.key.default_function) {
+			return actionName(edit.key.default_function, describeFunction(edit.key.default_function, deviceId), deviceId);
+		}
+		return 'Original setting';
+	}
+	function stagedDisplaySpec(edit: StagedKeyEdit): string | null {
+		return edit.kind === 'set' ? edit.spec : resetTargetSpec(edit.key);
+	}
+	function stagedShortLabel(edit: StagedKeyEdit): string {
+		const s = stagedDisplaySpec(edit);
+		return s ? shortLabel(s, deviceId) : 'Reset';
+	}
+	function effectiveSpecOf(k: KeyMapping): string | null {
+		const edit = staged.get(k.key);
+		return edit ? stagedDisplaySpec(edit) : k.function;
+	}
+	const assignsLeftClick = (edit: StagedKeyEdit) => stagedDisplaySpec(edit) === 'button 1';
+
 	const canRestore = $derived(
 		!!selected &&
 			(selected.has_original
 				? !selected.original_function || selected.function !== selected.original_function
-				: !!selected.default_function && selected.default_function !== selected.function)
+				: layer === 'normal' && !!selected.default_function && selected.default_function !== selected.function)
 	);
 	const gelOf = (k: KeyMapping): Gel | null => gelFor(k.function, changed(k), deviceId);
 	const action = (k: { function: string; description: string }) => actionName(k.function, k.description, deviceId);
@@ -242,8 +325,8 @@
 
 	// Keycaps for the drawing, keyed by the layout's shape names (the keymap's LED names).
 	const board = $derived(desk.find((d) => d.id === deviceId && d.kind === 'keyboard') ?? null);
-	const keyByLed = $derived(new Map((caps?.keys ?? []).filter((k) => k.led).map((k) => [k.led!, k.id])));
-	const ledById = $derived(new Map((caps?.keys ?? []).filter((k) => k.led).map((k) => [k.id, k.led!])));
+	const keyByLed = $derived(new Map(keyInfos.filter((k) => k.led).map((k) => [k.led!, k.id])));
+	const ledById = $derived(new Map(keyInfos.filter((k) => k.led).map((k) => [k.id, k.led!])));
 	const capMap = $derived.by(() => {
 		const m = new Map<string, Cap>();
 		const byId = new Map(rows.map((k) => [k.key, k]));
@@ -253,6 +336,18 @@
 			const k = id !== undefined ? byId.get(id) : undefined;
 			if (!k) {
 				m.set(s.name, { fixed: true });
+				continue;
+			}
+			const edit = staged.get(k.key);
+			if (edit) {
+				const effSpec = stagedDisplaySpec(edit);
+				const gel = (effSpec ? gelFor(effSpec, true, deviceId) : null) ?? 'yours';
+				m.set(s.name, {
+					sub: stagedShortLabel(edit),
+					gel,
+					changed: true,
+					label: `${friendlyKeyName(s.name)}: ${action(k)}, staged ${stagedTargetLabel(edit)}`
+				});
 				continue;
 			}
 			const gel = gelOf(k);
@@ -267,7 +362,35 @@
 		return m;
 	});
 	// Mouse: every button as a region on the drawing.
-	const mouseRegions = $derived(new Map(rows.map((k) => [k.name, { name: k.name, label: `${keyTitle(k.name)}: ${action(k)}`, gel: gelOf(k), selected: k.key === selectedId }])));
+	const mouseRegions = $derived(
+		new Map(
+			rows.map((k) => {
+				const edit = staged.get(k.key);
+				if (edit) {
+					const effSpec = stagedDisplaySpec(edit);
+					const gel = (effSpec ? gelFor(effSpec, true, deviceId) : null) ?? 'yours';
+					return [
+						k.name,
+						{
+							name: k.name,
+							label: `${keyTitle(k.name)}: ${action(k)}, staged ${stagedTargetLabel(edit)}`,
+							gel,
+							selected: k.key === selectedId
+						}
+					];
+				}
+				return [
+					k.name,
+					{
+						name: k.name,
+						label: `${keyTitle(k.name)}: ${action(k)}`,
+						gel: gelOf(k),
+						selected: k.key === selectedId
+					}
+				];
+			})
+		)
+	);
 	const unit = $derived(isMouse ? ['button', 'buttons'] : ['key', 'keys']);
 
 	const keyName = (k: KeyMapping) => {
@@ -282,11 +405,68 @@
 	// ---- editor -------------------------------------------------------------------------------------
 	const pickerId = $props.id();
 	let draft = $state<Mapping>({ type: 'off' });
+	const selectedStaged = $derived(selected ? (staged.get(selected.key) ?? null) : null);
+	const selectedKeySig = $derived(selected ? `${loadedProfile ?? ''}|${loadedLayer ?? ''}|${selected.key}|${selected.function}` : '');
 	$effect(() => {
-		if (selected) draft = parseSpec(selected.function);
+		if (!selectedKeySig) return;
+		untrack(() => {
+			if (!selected) return;
+			const entry = staged.get(selected.key);
+			if (entry?.kind === 'set') {
+				draft = parseSpec(entry.spec);
+			} else if (entry?.kind === 'reset') {
+				draft = parseSpec(resetTargetSpec(selected) ?? selected.function);
+			} else {
+				draft = parseSpec(selected.function);
+			}
+		});
 	});
 	const draftSpec = $derived(toSpec(draft));
 	const dirty = $derived(!!selected && draft.type !== 'other' && draftSpec !== selected.function);
+	const canStageDraft = $derived(
+		!!selected &&
+			draft.type !== 'other' &&
+			draftSpec !== selected.function &&
+			!(selectedStaged?.kind === 'set' && selectedStaged.spec === draftSpec)
+	);
+
+	function applyDraft(next: Mapping) {
+		draft = next;
+		if (selected && staged.has(selected.key) && next.type !== 'other' && toSpec(next) === selected.function) {
+			const nextMap = new Map(staged);
+			nextMap.delete(selected.key);
+			staged = nextMap;
+		}
+	}
+
+	function stageDraft() {
+		if (!selected || draft.type === 'other' || draftSpec === selected.function || blockedByLeftClickGuard) return;
+		const next = new Map(staged);
+		next.set(selected.key, { kind: 'set', spec: draftSpec, key: selected });
+		staged = next;
+	}
+
+	function stageRestore() {
+		if (!selected || !canRestore || restoreBlockedByLeftClickGuard) return;
+		const next = new Map(staged);
+		next.set(selected.key, { kind: 'reset', key: selected });
+		staged = next;
+		const target = resetTargetSpec(selected);
+		if (target) draft = parseSpec(target);
+	}
+
+	function unstageKey(keyId: number) {
+		if (!staged.has(keyId)) return;
+		const next = new Map(staged);
+		next.delete(keyId);
+		staged = next;
+		if (selected && selected.key === keyId) draft = parseSpec(selected.function);
+	}
+
+	function discardAllStaged() {
+		staged = new Map();
+		if (selected) draft = parseSpec(selected.function);
+	}
 
 	type Option = { spec: string; label: string; group: string; aliases: string[] };
 	const BASE_OPTIONS: Option[] = (() => {
@@ -315,7 +495,7 @@
 		return out;
 	})();
 	const options = $derived.by((): Option[] => {
-		const specials = specialActionsFor(caps?.features, isMouse).map((a) => ({
+		const specials = specialActionsFor(features, isMouse).map((a) => ({
 			spec: a.spec,
 			label: a.label,
 			group: 'Device actions',
@@ -435,16 +615,16 @@
 	function choose(spec: string) {
 		const m = parseSpec(spec);
 		if (m.type === 'key' && m.key === 'NONE') {
-			draft = m;
+			applyDraft(m);
 		} else if (m.type === 'key' && draft.type === 'key' && draft.key !== 'NONE') {
-			draft = { ...m, mods: draft.mods };
+			applyDraft({ ...m, mods: draft.mods });
 		} else {
-			draft = m;
+			applyDraft(m);
 		}
 	}
 	function toggleMod(spec: string) {
 		if (draft.type !== 'key') return;
-		draft = { ...draft, mods: draft.mods.includes(spec) ? draft.mods.filter((x) => x !== spec) : [...draft.mods, spec] };
+		applyDraft({ ...draft, mods: draft.mods.includes(spec) ? draft.mods.filter((x) => x !== spec) : [...draft.mods, spec] });
 	}
 
 	// ---- opt-in local shortcut capture (no background listening) -----------------------------------
@@ -455,8 +635,7 @@
 	let captureBoxEl = $state<HTMLDivElement | undefined>(undefined);
 
 	function startCapture() {
-		if (isLocked || loading || busy || selectedProfile === null) return;
-		openConfirm = null;
+		if (isLocked || loading || busy || selectedProfile === null || !caps || !present) return;
 		captureError = null;
 		heldMods = [];
 		capturing = true;
@@ -525,7 +704,7 @@
 			if (e.shiftKey && !activeMods.has('lshift') && !activeMods.has('rshift')) activeMods.add('lshift');
 			if (e.altKey && !activeMods.has('lalt') && !activeMods.has('ralt')) activeMods.add('lalt');
 			if (e.metaKey && !activeMods.has('lwin') && !activeMods.has('rwin')) activeMods.add('lwin');
-			draft = { type: 'key', key: usage, mods: orderModifiers(activeMods) };
+			applyDraft({ type: 'key', key: usage, mods: orderModifiers(activeMods) });
 			stopCapture(true);
 		};
 		const onKeyUp = (e: KeyboardEvent) => {
@@ -545,32 +724,40 @@
 		};
 	});
 
-	// ---- proactive left-click guard ----------------------------------------------------------------
-	const isLastLeftClick = $derived(
+	// ---- proactive left-click guard (evaluated over live + staged normal-layer mappings) -----------
+	const effectiveLeftClickIds = $derived.by(() => {
+		const ids = new Set<number>();
+		if (!isMouse || layer !== 'normal') return ids;
+		for (const r of rows) {
+			if (effectiveSpecOf(r) === 'button 1') ids.add(r.key);
+		}
+		return ids;
+	});
+	const otherEffectiveHasLeftClick = $derived(
+		!!selected && [...effectiveLeftClickIds].some((id) => id !== selected.key)
+	);
+	const isLastEffectiveLeftClick = $derived(
+		isMouse && layer === 'normal' && !!selected && effectiveLeftClickIds.has(selected.key) && !otherEffectiveHasLeftClick
+	);
+	const blockedByLeftClickGuard = $derived(isLastEffectiveLeftClick && draftSpec !== 'button 1');
+	const restoreBlockedByLeftClickGuard = $derived(
+		!!selected && isLastEffectiveLeftClick && resetTargetSpec(selected) !== 'button 1'
+	);
+	const batchBlockedByLeftClickGuard = $derived(
 		isMouse &&
 			layer === 'normal' &&
-			!!selected &&
-			selected.function === 'button 1' &&
-			!rows.some((r) => r.key !== selected.key && r.function === 'button 1')
-	);
-	const blockedByLeftClickGuard = $derived(isLastLeftClick && draftSpec !== 'button 1');
-	const restoreBlockedByLeftClickGuard = $derived(
-		isLastLeftClick &&
-			(selected?.has_original
-				? !!selected.original_function && selected.original_function !== 'button 1'
-				: !!selected?.default_function && selected.default_function !== 'button 1')
+			staged.size > 0 &&
+			rows.some((r) => r.function === 'button 1') &&
+			effectiveLeftClickIds.size === 0
 	);
 
 	let busy = $state(false);
-	let outcome = $state<{ ok: boolean; text: string } | null>(null);
 	$effect(() => {
 		void deviceId;
 		void selectedProfile;
 		void selectedId;
 		void layer;
-		outcome = null;
 		query = '';
-		openConfirm = null;
 	});
 
 	const draftAction = $derived(actionName(draftSpec, describeFunction(draftSpec, deviceId), deviceId));
@@ -583,49 +770,144 @@
 					? ` (Profile ${profiles.active} is active)`
 					: ''
 	);
-	const targetLabel = $derived(
-		selected ? `${layer === 'hypershift' ? (isMouse ? 'Hypershift + ' : 'Fn + ') : ''}${keyHeading(selected)}` : ''
-	);
-	const resetTargetLabel = $derived(
-		!selected
-			? ''
-			: selected.has_original
-				? 'Recorded original'
-				: selected.default_function
-					? actionName(selected.default_function, describeFunction(selected.default_function, deviceId), deviceId)
-					: 'Original setting'
+	const layerPrefix = $derived(layer === 'hypershift' ? (isMouse ? 'Hypershift + ' : 'Fn + ') : '');
+	const keyTargetLabel = (k: KeyMapping) => `${layerPrefix}${keyHeading(k)}`;
+	const targetLabel = $derived(selected ? keyTargetLabel(selected) : '');
+
+	// Order batch writes so assigning TO 'button 1' always runs before removing 'button 1' from another key.
+	const orderedStaged = $derived.by((): StagedKeyEdit[] => {
+		const entries = [...staged.values()];
+		if (!isMouse || layer !== 'normal') return entries;
+		const liveById = new Map(rows.map((r) => [r.key, r]));
+		const rank = (e: StagedKeyEdit) => {
+			if (assignsLeftClick(e)) return 0;
+			const live = liveById.get(e.key.key);
+			if (live?.function === 'button 1' && !assignsLeftClick(e)) return 2;
+			return 1;
+		};
+		return entries
+			.map((edit, idx) => ({ edit, idx, r: rank(edit) }))
+			.sort((a, b) => a.r - b.r || a.idx - b.idx)
+			.map((x) => x.edit);
+	});
+
+	const stagedItems = $derived<StagedWriteItem[]>(
+		orderedStaged.map((edit) => ({
+			id: String(edit.key.key),
+			label: `Profile ${selectedProfile ?? '?'} · ${keyTargetLabel(edit.key)}`,
+			before: action(edit.key),
+			after: stagedTargetLabel(edit),
+			kind: edit.kind
+		}))
 	);
 
-	async function write(cmd: 'keymap.set' | 'keymap.reset') {
-		if (!selected || selectedProfile === null) return;
+	const drawerWarning = $derived(
+		`Writes ${stagedItems.length} ${stagedItems.length === 1 ? 'change' : 'changes'} sequentially to Profile ${selectedProfile ?? '?'} in the ${word}'s onboard memory, so they keep working without uncoil. Restore original puts back recorded values.`
+	);
+
+	const drawerSnapshotKey = $derived(
+		`${deviceId}|p${selectedProfile ?? ''}|${layer}|${orderedStaged.map((e) => `${e.key.key}:${e.kind}:${e.key.function}:${stagedDisplaySpec(e) ?? 'reset'}`).join(',')}`
+	);
+
+	async function executeBatch() {
+		if (selectedProfile === null || !caps || !present || orderedStaged.length === 0 || batchBlockedByLeftClickGuard) return;
 		const id = deviceId;
 		const profile = selectedProfile;
 		const currentLayer = layer;
-		const key = selected;
-		const requestedSpec = draftSpec;
-		const requestedLabel = actionName(requestedSpec, describeFunction(requestedSpec, id), id);
+		const tokenAtStart = loadToken;
+		const queue = orderedStaged.map((edit) => ({ ...edit, key: { ...edit.key } }));
+		const remaining = new Map<number, StagedKeyEdit>(staged);
+		let currentRows = rows.map((r) => ({ ...r }));
+		const outcomes: StagedWriteOutcome[] = [];
+
 		busy = true;
-		outcome = null;
+		batchResults = null;
 		try {
-			const args: Record<string, unknown> = { key: `#${key.key}`, layer: currentLayer, profile, write: true };
-			if (cmd === 'keymap.set') args.function = requestedSpec;
-			const r = await daemon<WriteResult<KeyMapping>>(cmd, id, args);
-			if (id !== deviceId || profile !== selectedProfile || currentLayer !== layer) return;
-			rows = rows.map((k) => (k.key === r.after.key ? r.after : k));
-			if (currentLayer === 'normal') normal = rows;
-			if (key.key !== selectedId) return;
-			outcome = r.unchanged
-				? { ok: true, text: 'It was already set that way.' }
-				: r.verified
-					? { ok: true, text: `Saved on Profile ${profile}. The ${word} reads back: ${action(r.after)}.` }
-					: cmd === 'keymap.set'
-						? { ok: false, text: `Requested ${requestedLabel} on Profile ${profile}, but the ${word} reads back: ${action(r.after)}.` }
-						: { ok: false, text: `Requested restore on Profile ${profile}, but the ${word} reads back: ${action(r.after)}.` };
-		} catch (e) {
-			if (id !== deviceId || profile !== selectedProfile || currentLayer !== layer || key.key !== selectedId) return;
-			outcome = { ok: false, text: errorText(e) };
+			for (const edit of queue) {
+				if (id !== deviceId || profile !== selectedProfile || currentLayer !== layer || tokenAtStart !== loadToken) return;
+				const live = currentRows.find((r) => r.key === edit.key.key) ?? edit.key;
+				const label = `Profile ${profile} · ${keyTargetLabel(live)}`;
+				const requestedLabel = stagedTargetLabel(edit);
+				const removesLeftClick =
+					isMouse &&
+					currentLayer === 'normal' &&
+					live.function === 'button 1' &&
+					stagedDisplaySpec(edit) !== 'button 1';
+
+				if (removesLeftClick && !currentRows.some((r) => r.key !== live.key && r.function === 'button 1')) {
+					outcomes.push({
+						id: String(live.key),
+						label,
+						status: 'skipped',
+						detail: 'Skipped because no other button on the mouse currently maps to Left click.'
+					});
+					continue;
+				}
+
+				const cmd = edit.kind === 'set' ? 'keymap.set' : 'keymap.reset';
+				const args: Record<string, unknown> = { key: `#${live.key}`, layer: currentLayer, profile, write: true };
+				if (edit.kind === 'set') args.function = edit.spec;
+
+				try {
+					const r = await daemon<WriteResult<KeyMapping>>(cmd, id, args);
+					if (id !== deviceId || profile !== selectedProfile || currentLayer !== layer || tokenAtStart !== loadToken) return;
+					currentRows = currentRows.map((k) => (k.key === r.after.key ? r.after : k));
+					rows = currentRows;
+					if (currentLayer === 'normal') normal = currentRows;
+
+					if (r.unchanged) {
+						remaining.delete(live.key);
+						outcomes.push({
+							id: String(live.key),
+							label,
+							status: 'unchanged',
+							detail: `Already set to ${action(r.after)}.`
+						});
+					} else if (r.verified) {
+						remaining.delete(live.key);
+						outcomes.push({
+							id: String(live.key),
+							label,
+							status: 'verified',
+							detail: `Saved on Profile ${profile}. Reads back: ${action(r.after)}.`
+						});
+					} else {
+						remaining.set(live.key, { ...edit, key: r.after });
+						outcomes.push({
+							id: String(live.key),
+							label,
+							status: 'mismatch',
+							detail: `Requested ${requestedLabel} on Profile ${profile}, but the ${word} reads back: ${action(r.after)}.`
+						});
+					}
+				} catch (e) {
+					if (id !== deviceId || profile !== selectedProfile || currentLayer !== layer || tokenAtStart !== loadToken) return;
+					outcomes.push({
+						id: String(live.key),
+						label,
+						status: 'failed',
+						detail: errorText(e)
+					});
+				}
+				staged = new Map(remaining);
+			}
+			if (id !== deviceId || profile !== selectedProfile || currentLayer !== layer || tokenAtStart !== loadToken) return;
+			batchResults = outcomes;
+			if (selectedId !== null) {
+				const updated = currentRows.find((r) => r.key === selectedId);
+				const stillStaged = remaining.get(selectedId);
+				if (stillStaged?.kind === 'set') {
+					draft = parseSpec(stillStaged.spec);
+				} else if (stillStaged?.kind === 'reset' && updated) {
+					draft = parseSpec(resetTargetSpec(updated) ?? updated.function);
+				} else if (updated) {
+					draft = parseSpec(updated.function);
+				}
+			}
 		} finally {
-			busy = false;
+			if (id === deviceId && profile === selectedProfile && currentLayer === layer && tokenAtStart === loadToken) {
+				busy = false;
+			}
 		}
 	}
 
@@ -642,31 +924,36 @@
 {:else}
 	<Workspace title={pageTitle(isMouse ? 'buttons' : 'keys')} scope="device" badge={experimentalBadge(deviceId)} subtitle="Changes are saved in the {word} itself, so they keep working without uncoil." panelLabel={isMouse ? 'Selected button' : 'Selected key'}>
 		{#snippet tools()}
-			<div class="tool-row">
-				{#if profiles && profiles.ids.length > 1}
-					<label class="prof">
-						<span class="sr-only">Onboard profile</span>
-						<select
-							class="input"
-							value={selectedProfile === null ? '' : String(selectedProfile)}
-							disabled={busy || loading}
-							onchange={(e) => switchProfile(Number(e.currentTarget.value))}
-						>
-							{#if selectedProfile === null}
-								<option value="" disabled>Choose profile…</option>
-							{/if}
-							{#each profiles.ids as p (p)}
-								<option value={String(p)}>Profile {p}{profiles.active === p ? ' (active)' : ''}</option>
-							{/each}
-						</select>
-					</label>
-				{:else if profiles && profiles.ids.length === 1}
-					<span class="prof-tag">Profile {profiles.ids[0]}{profiles.active === profiles.ids[0] ? ' (active)' : ''}</span>
-				{/if}
-				{#if layers.length > 1}
-					<fieldset class="tool-set" disabled={busy || loading}>
-						<div class="layer"><Segmented label="Layer" options={layerOptions} value={layer} onchange={switchLayer} /></div>
-					</fieldset>
+			<div class="tools-col">
+				<div class="tool-row">
+					{#if profiles && profiles.ids.length > 1}
+						<label class="prof">
+							<span class="sr-only">Onboard profile</span>
+							<select
+								class="input"
+								value={selectedProfile === null ? '' : String(selectedProfile)}
+								disabled={busy || loading || staged.size > 0}
+								onchange={(e) => switchProfile(Number(e.currentTarget.value))}
+							>
+								{#if selectedProfile === null}
+									<option value="" disabled>Choose profile…</option>
+								{/if}
+								{#each profiles.ids as p (p)}
+									<option value={String(p)}>Profile {p}{profiles.active === p ? ' (active)' : ''}</option>
+								{/each}
+							</select>
+						</label>
+					{:else if profiles && profiles.ids.length === 1}
+						<span class="prof-tag">Profile {profiles.ids[0]}{profiles.active === profiles.ids[0] ? ' (active)' : ''}</span>
+					{/if}
+					{#if layers.length > 1}
+						<fieldset class="tool-set" disabled={busy || loading || staged.size > 0}>
+							<div class="layer"><Segmented label="Layer" options={layerOptions} value={layer} onchange={switchLayer} /></div>
+						</fieldset>
+					{/if}
+				</div>
+				{#if staged.size > 0 && ((profiles && profiles.ids.length > 1) || layers.length > 1)}
+					<p class="switch-hint">Save or discard staged changes before switching profile or layer.</p>
 				{/if}
 			</div>
 		{/snippet}
@@ -678,18 +965,19 @@
 			{:else if profileNeeded}
 				<p class="note">The {word} didn’t report which profile is active. Pick a profile above to view and edit its {unit[1]}.</p>
 			{:else if !isMouse}
-				{#if board && caps && selectedProfile !== null}
+				{#if board && (caps || hasLoaded) && selectedProfile !== null}
 					<Keyboard device={board} caps={capMap} selected={selectedId !== null ? (ledById.get(selectedId) ?? null) : null} onselect={(led) => keyByLed.has(led) && (selectedId = keyByLed.get(led)!)} />
-				{:else if deskLoaded && caps && selectedProfile !== null}
+				{:else if deskLoaded && (caps || hasLoaded) && selectedProfile !== null}
 					<div class="keylist-wrap">
 						<p class="note">No drawing of this keyboard yet. Pick a key from the list.</p>
 						<div class="buttons keylist" role="listbox" aria-label="Keys">
 							{#each rows as k (k.key)}
+								{@const edit = staged.get(k.key)}
 								{@const gel = gelOf(k)}
 								<button type="button" role="option" aria-selected={k.key === selectedId} onclick={() => (selectedId = k.key)}>
 									<span class="bname">{keyName(k)}</span>
-									<span class="bdesc">{action(k)}</span>
-									{#if gel}<span class="gel" style:background="var(--color-gel-{gel})" title={GEL_NAMES[gel]}></span>{/if}
+									<span class="bdesc">{edit ? `${action(k)} → ${stagedTargetLabel(edit)}` : action(k)}</span>
+									{#if edit}<span class="changed-dot" title="Staged change" aria-hidden="true"></span>{:else if gel}<span class="gel" style:background="var(--color-gel-{gel})" title={GEL_NAMES[gel]}></span>{/if}
 								</button>
 							{/each}
 						</div>
@@ -706,11 +994,12 @@
 				{/if}
 				<div class="buttons" role="listbox" aria-label="Mouse buttons">
 					{#each rows as k (k.key)}
+						{@const edit = staged.get(k.key)}
 						{@const gel = gelOf(k)}
 						<button type="button" role="option" aria-selected={k.key === selectedId} onclick={() => (selectedId = k.key)}>
 							<span class="bname">{keyTitle(k.name)}</span>
-							<span class="bdesc">{action(k)}</span>
-							{#if gel}<span class="gel" style:background="var(--color-gel-{gel})" title={GEL_NAMES[gel]}></span>{/if}
+							<span class="bdesc">{edit ? `${action(k)} → ${stagedTargetLabel(edit)}` : action(k)}</span>
+							{#if edit}<span class="changed-dot" title="Staged change" aria-hidden="true"></span>{:else if gel}<span class="gel" style:background="var(--color-gel-{gel})" title={GEL_NAMES[gel]}></span>{/if}
 						</button>
 					{/each}
 				</div>
@@ -741,6 +1030,24 @@
 			{/if}
 		</section>
 
+		{#if batchBlockedByLeftClickGuard}
+			<p class="guard-note" role="note">These staged changes would leave no button mapped to Left click on the normal layer. Map another button to Left click or remove the removal before saving.</p>
+		{/if}
+
+		<WriteReviewDrawer
+			deviceName={deviceLabel}
+			items={stagedItems}
+			warning={drawerWarning}
+			snapshotKey={drawerSnapshotKey}
+			disabled={isLocked || !dataReady || !caps || !present || batchBlockedByLeftClickGuard}
+			{busy}
+			results={batchResults}
+			onremove={(id) => unstageKey(Number(id))}
+			ondiscard={discardAllStaged}
+			onconfirm={executeBatch}
+			ondismissresults={() => (batchResults = null)}
+		/>
+
 		{#snippet panel()}
 			{#if profileNeeded}
 				<p class="note">Pick a profile above first.</p>
@@ -748,11 +1055,20 @@
 				{#key `${selectedProfile}-${selected.key}-${layer}`}
 					<div class="insp" in:fade={{ duration: ms(140) }}>
 						<h2 class="kname">{targetLabel}</h2>
-						<p class="now"><span class="label">Does now · Profile {selectedProfile}{profileStatus}</span>{action(selected)}</p>
+						<p class="now"><span class="label">On device · Profile {selectedProfile}{profileStatus}</span>{action(selected)}</p>
+						{#if selectedStaged}
+							<div class="staged-box" in:fade={{ duration: ms(140) }}>
+								<div class="staged-head">
+									<span class="staged-pill"><span class="changed-dot" aria-hidden="true"></span>Staged</span>
+									<button type="button" class="btn-quiet unstage-btn" disabled={busy} onclick={() => unstageKey(selected.key)}>Remove</button>
+								</div>
+								<p class="staged-diff">{action(selected)} → {stagedTargetLabel(selectedStaged)}</p>
+							</div>
+						{/if}
 
 						<CheckNotice {deviceId} {caps} features={['keymap']} {onchecks} compact />
 
-						<fieldset class="edit" disabled={isLocked || loading || busy || selectedProfile === null}>
+						<fieldset class="edit" disabled={isLocked || loading || busy || !caps || !present || selectedProfile === null}>
 						{#if !capturing}
 							<button bind:this={captureBtnEl} type="button" class="btn-quiet capture-btn" onclick={startCapture}>
 								<KeyboardIcon size={14} />Press a shortcut
@@ -834,42 +1150,33 @@
 						{/if}
 						</fieldset>
 
-						{#if isLastLeftClick}
-							<p class="guard-note" role="note">This is the only button mapped to Left click on the normal layer. Map another button to Left click first before changing this one.</p>
+						{#if isLastEffectiveLeftClick}
+							<p class="guard-note" role="note">This is the only button effectively mapped to Left click on the normal layer. Stage another button as Left click first before changing this one.</p>
 						{/if}
 
-						{#if dirty}
-							<p class="now" in:fade={{ duration: ms(140) }}><span class="label">Will do</span>{draftAction}</p>
+						{#if canStageDraft}
+							<p class="now" in:fade={{ duration: ms(140) }}><span class="label">Draft</span>{draftAction}</p>
 						{/if}
 
 						<div class="actions">
-							<WriteButton
-								label="Save to {word}"
-								summary="Profile {selectedProfile} · {targetLabel} · {action(selected)} → {draftAction}"
-								warning="This is saved on Profile {selectedProfile} in the {word}'s own memory, so it works even without uncoil. Restore original puts back what was there before."
-								snapshotKey="{deviceId}|p{selectedProfile}|{layer}|{selected.key}|set|{selected.function}|{draftSpec}"
-								isOpen={openConfirm === 'save'}
-								onopenchange={(open) => (openConfirm = open ? 'save' : openConfirm === 'save' ? null : openConfirm)}
-								disabled={!dirty || isLocked || !dataReady || blockedByLeftClickGuard}
-								{busy}
-								onconfirm={() => write('keymap.set')}
-							/>
-							<WriteButton
-								quiet
-								label="Restore original"
-								summary="Profile {selectedProfile} · {targetLabel} · {action(selected)} → {resetTargetLabel}"
-								warning="Puts back what this {unit[0]} did on Profile {selectedProfile} before uncoil changed it (or the factory setting)."
-								snapshotKey="{deviceId}|p{selectedProfile}|{layer}|{selected.key}|reset|{selected.function}"
-								isOpen={openConfirm === 'reset'}
-								onopenchange={(open) => (openConfirm = open ? 'reset' : openConfirm === 'reset' ? null : openConfirm)}
-								disabled={!canRestore || isLocked || !dataReady || restoreBlockedByLeftClickGuard}
-								{busy}
-								onconfirm={() => write('keymap.reset')}
-							/>
+							<button
+								type="button"
+								class="btn"
+								disabled={!canStageDraft || isLocked || !dataReady || !caps || !present || busy || blockedByLeftClickGuard}
+								onclick={stageDraft}
+							>
+								{selectedStaged?.kind === 'set' ? 'Update staged change' : 'Stage change'}
+							</button>
+							<button
+								type="button"
+								class="btn-quiet"
+								disabled={!canRestore || selectedStaged?.kind === 'reset' || isLocked || !dataReady || !caps || !present || busy || restoreBlockedByLeftClickGuard}
+								onclick={stageRestore}
+							>
+								Stage restore original
+							</button>
 						</div>
-						{#if outcome}
-							<p class="outcome" class:bad={!outcome.ok} role="status" in:fade={{ duration: ms(160) }}>{outcome.text}</p>
-						{/if}
+						<p class="note">Stage one or more {unit[1]}, then review and save them together below.</p>
 					</div>
 				{/key}
 			{:else}
@@ -884,10 +1191,21 @@
 		margin: 24px 28px;
 		color: var(--color-ink-3);
 	}
+	.tools-col {
+		display: grid;
+		justify-items: end;
+		gap: 4px;
+	}
 	.tool-row {
 		display: flex;
 		align-items: center;
 		gap: 10px;
+	}
+	.switch-hint {
+		margin: 0;
+		color: var(--color-ink-3);
+		font-size: 11.5px;
+		text-align: right;
 	}
 	.tool-set {
 		min-width: 0;
@@ -1266,13 +1584,56 @@
 		outline: 2px solid var(--color-select);
 		outline-offset: 2px;
 	}
+	.changed-dot {
+		display: inline-block;
+		width: 8px;
+		height: 8px;
+		border-radius: 50%;
+		background: var(--color-changed);
+		flex: none;
+	}
+	.staged-box {
+		display: grid;
+		gap: 6px;
+		padding: 10px 12px;
+		border: var(--hair-strong);
+		border-radius: var(--radius);
+		background: var(--color-surface);
+	}
+	.staged-head {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 8px;
+	}
+	.staged-pill {
+		display: inline-flex;
+		align-items: center;
+		gap: 6px;
+		padding: 1px 7px;
+		border: var(--hair);
+		border-radius: var(--radius-sm);
+		background: var(--color-raised);
+		color: var(--color-ink);
+		font-size: 11px;
+		font-weight: 600;
+		line-height: 16px;
+	}
+	.staged-diff {
+		margin: 0;
+		color: var(--color-ink-2);
+		font-size: 12.5px;
+		font-weight: 500;
+	}
+	.unstage-btn {
+		height: 26px;
+		padding: 0 9px;
+		font-size: 12px;
+	}
 	.actions {
 		display: flex;
 		flex-wrap: wrap;
 		gap: 8px;
-	}
-	.actions :global(.write:has(.confirm)) {
-		flex-basis: 100%;
 	}
 	@container map (max-width: 600px) {
 		.mouse-stage {

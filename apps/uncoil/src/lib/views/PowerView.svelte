@@ -33,6 +33,7 @@
 	let outcome = $state<{ ok: boolean; text: string } | null>(null);
 	let openConfirm = $state(false);
 	let loadToken = 0;
+	let loadedFor = '';
 
 	function adopt(p: PowerState) {
 		power = p;
@@ -42,9 +43,7 @@
 
 	async function loadDevice(id: string) {
 		const token = ++loadToken;
-		hasLoaded = false;
 		caps = null;
-		power = null;
 		loadError = null;
 		outcome = null;
 		openConfirm = false;
@@ -63,17 +62,35 @@
 	// Track only presence + deviceId so 2s status polls never wipe unsaved slider drafts.
 	$effect(() => {
 		const id = deviceId;
-		if (present) untrack(() => loadDevice(id));
+		if (id !== loadedFor) {
+			loadedFor = id;
+			loadToken++;
+			hasLoaded = false;
+			caps = null;
+			power = null;
+			loadError = null;
+			outcome = null;
+			openConfirm = false;
+			busy = false;
+		}
+		if (present) {
+			untrack(() => loadDevice(id));
+		} else {
+			loadToken++;
+			caps = null;
+			openConfirm = false;
+			busy = false;
+		}
 	});
 
 	// The battery level moves; read it again every 30 seconds while this page is open.
 	onMount(() => {
 		const t = setInterval(async () => {
 			const id = deviceId;
-			if (!power) return;
+			if (!power || !present) return;
 			try {
 				const p = await daemon<PowerState>('power.get', id);
-				if (id !== deviceId || !power) return;
+				if (id !== deviceId || !power || !present) return;
 				power.battery_pct = p.battery_pct;
 				power.charging = p.charging;
 			} catch {
@@ -105,9 +122,17 @@
 		return parts.join(' · ');
 	});
 
-	async function save() {
+	function discard() {
 		if (!power) return;
+		if (power.idle_s !== null) idle = power.idle_s;
+		if (power.low_battery_pct !== null) low = power.low_battery_pct;
+		openConfirm = false;
+	}
+
+	async function save() {
+		if (!power || !caps || !present) return;
 		const id = deviceId;
+		const tokenAtStart = loadToken;
 		busy = true;
 		outcome = null;
 		const args: Record<string, unknown> = { write: true };
@@ -122,7 +147,7 @@
 		}
 		try {
 			const r = await daemon<WriteResult<PowerState>>('power.set', id, args);
-			if (id !== deviceId) return;
+			if (id !== deviceId || tokenAtStart !== loadToken) return;
 			adopt(r.after);
 			const back =
 				[r.after.idle_s !== null ? `sleeps after ${duration(r.after.idle_s)}` : '', r.after.low_battery_pct !== null ? `warns at ${pct(r.after.low_battery_pct)}` : '']
@@ -134,10 +159,10 @@
 					? { ok: true, text: `Saved. The mouse reads back: ${back}.` }
 					: { ok: false, text: `Requested ${wantedParts.join(', ')}, but the mouse reads back: ${back}.` };
 		} catch (e) {
-			if (id !== deviceId) return;
+			if (id !== deviceId || tokenAtStart !== loadToken) return;
 			outcome = { ok: false, text: errorText(e) };
 		} finally {
-			busy = false;
+			if (id === deviceId && tokenAtStart === loadToken) busy = false;
 		}
 	}
 </script>
@@ -170,7 +195,7 @@
 
 				<section class="card" aria-labelledby="sleep-title">
 					<h2 id="sleep-title" class="section-title">Sleep and warning</h2>
-					<fieldset disabled={isLocked || busy}>
+					<fieldset disabled={isLocked || busy || !caps || !present}>
 						{#if power.idle_s !== null && power.idle_range}
 							<Slider
 								label="Sleep after"
@@ -181,7 +206,7 @@
 								format={duration}
 								ends={[duration(power.idle_range[0]), duration(power.idle_range[1])]}
 								hint="How long the mouse waits without moving before it goes to sleep to save battery."
-								disabled={isLocked || busy}
+								disabled={isLocked || busy || !caps || !present}
 							/>
 						{/if}
 						{#if power.low_battery_pct !== null && power.low_battery_range}
@@ -194,10 +219,19 @@
 								format={pct}
 								ends={[pct(power.low_battery_range[0]), pct(power.low_battery_range[1])]}
 								hint="The mouse shows its low battery warning when the battery drops to this level."
-								disabled={isLocked || busy}
+								disabled={isLocked || busy || !caps || !present}
 							/>
 						{/if}
 					</fieldset>
+					{#if dirty && summary}
+						<div class="diff-row" in:fade={{ duration: ms(140) }}>
+							<div class="diff-info">
+								<span class="changed-dot" aria-hidden="true"></span>
+								<span>{summary}</span>
+							</div>
+							<button type="button" class="btn-quiet diff-discard" disabled={busy} onclick={discard}>Discard</button>
+						</div>
+					{/if}
 					<WriteButton
 						label="Save to mouse"
 						{summary}
@@ -205,7 +239,7 @@
 						snapshotKey="{deviceId}|power|{power.idle_s ?? ''}:{power.low_battery_pct ?? ''}|{idle}:{low}"
 						isOpen={openConfirm}
 						onopenchange={(open) => (openConfirm = open)}
-						disabled={!dirty || isLocked}
+						disabled={!dirty || isLocked || !caps || !present}
 						{busy}
 						onconfirm={save}
 					/>
@@ -290,6 +324,37 @@
 		color: var(--color-ink-3);
 		font-size: 12px;
 		line-height: 1.5;
+	}
+	.diff-row {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		justify-content: space-between;
+		gap: 8px 12px;
+		padding: 8px 10px;
+		border: var(--hair);
+		border-radius: var(--radius);
+		background: var(--color-raised);
+		font-size: 12px;
+		color: var(--color-ink-2);
+	}
+	.diff-info {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		min-width: 0;
+	}
+	.changed-dot {
+		width: 7px;
+		height: 7px;
+		flex: none;
+		border-radius: 50%;
+		background: var(--color-changed);
+	}
+	.diff-discard {
+		height: 28px;
+		padding: 0 10px;
+		font-size: 12px;
 	}
 	.card :global(.write:has(.confirm)) {
 		width: 100%;

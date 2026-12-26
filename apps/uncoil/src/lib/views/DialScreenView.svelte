@@ -1,20 +1,21 @@
 <script lang="ts">
 	import { onMount, untrack } from 'svelte';
+	import { fade } from 'svelte/transition';
 	import Workspace from '#lib/components/Workspace.svelte';
 	import { pageTitle } from '#lib/pages.ts';
 	import OptionList from '#lib/components/OptionList.svelte';
 	import Slider from '#lib/components/Slider.svelte';
-	import WriteButton from '#lib/components/WriteButton.svelte';
+	import WriteReviewDrawer, { type StagedWriteItem, type StagedWriteOutcome } from '#lib/components/WriteReviewDrawer.svelte';
 	import PipeUnavailable from '#lib/components/PipeUnavailable.svelte';
 	import CheckNotice from '#lib/components/CheckNotice.svelte';
 	import { daemon } from '#lib/api.ts';
-	import { pipe, loadDevices, errorText } from '#lib/daemon.svelte.ts';
+	import { pipe, loadDevices, errorText, shortName } from '#lib/daemon.svelte.ts';
 	import { locked } from '#lib/checks.ts';
 	import { DIAL_MODES } from '#lib/keys.ts';
+	import { ms } from '#lib/motion.ts';
 	import type { Capabilities, DialState, Feature, FeatureCheck, OledState, ProfileInfo, WriteResult } from '#lib/types.ts';
 
 	let { deviceId }: { deviceId: string } = $props();
-	type Note = { ok: boolean; text: string } | null;
 
 	onMount(() => {
 		if (!pipe.loaded) loadDevices();
@@ -24,9 +25,13 @@
 
 	// Experimental devices (and unconfirmed features): saving stays off until the read-only check passes.
 	let caps = $state<Capabilities | null>(null);
-	const features = $derived(device?.features ?? caps?.features ?? []);
+	let lastFeatures = $state<Feature[]>([]);
+	let lastDialModes = $state<string[]>([]);
+	let lastDeviceName = $state('');
+	const features = $derived(device?.features ?? caps?.features ?? lastFeatures);
 	const hasDial = $derived(features.includes('dial'));
 	const hasOled = $derived(features.includes('oled'));
+	const deviceLabel = $derived(shortName(device?.name ?? caps?.name ?? lastDeviceName) || 'keyboard');
 	let profiles = $state<ProfileInfo | null>(null);
 	let selectedProfile = $state<number | null>(null);
 	let profileNeeded = $state(false);
@@ -36,32 +41,42 @@
 	let dialChoice = $state<string | null>(null);
 	let dialLoading = $state(false);
 	let dialError = $state<string | null>(null);
-	let dialBusy = $state(false);
-	let dialNote = $state<Note>(null);
 	let oled = $state<OledState | null>(null);
 	let oledBright = $state(100);
-	let oledBusy = $state(false);
-	let oledNote = $state<Note>(null);
-	let openConfirm = $state<'dial' | 'oled' | null>(null);
+	let oledError = $state<string | null>(null);
+	let saving = $state(false);
+	let batchResults = $state<StagedWriteOutcome[] | null>(null);
 	let loadToken = 0;
 	let dialToken = 0;
+	let loadedFor = '';
 
 	const dialModeLabel = (m: string | null | undefined) => (m ? (DIAL_MODES[m] ?? m) : 'Unknown');
 	const dialLocked = $derived(locked(caps, 'dial'));
 	const oledLocked = $derived(locked(caps, 'oled'));
 	const gated = $derived((['dial', 'oled'] as Feature[]).filter((f) => features.includes(f)));
 	const onchecks = (checks: FeatureCheck[]) => caps && (caps = { ...caps, checks });
-	const dialModes = $derived(caps?.dial_modes ?? []);
+	const dialModes = $derived(caps?.dial_modes ?? lastDialModes);
+
+	const DIAL_KNURLS = Array.from({ length: 18 }, (_, i) => {
+		const a = (i / 18) * Math.PI * 2;
+		return {
+			x1: 36 + Math.cos(a) * 14.5,
+			y1: 34 + Math.sin(a) * 14.5,
+			x2: 36 + Math.cos(a) * 17.5,
+			y2: 34 + Math.sin(a) * 17.5
+		};
+	});
 
 	async function loadDial(id: string, profile: number) {
 		const token = ++dialToken;
+		const switchingProfile = loadedProfile !== profile;
 		dialLoading = true;
 		dialError = null;
-		dialNote = null;
-		openConfirm = null;
-		dial = null;
-		dialChoice = null;
-		loadedProfile = null;
+		if (switchingProfile) {
+			dial = null;
+			dialChoice = null;
+			loadedProfile = null;
+		}
 		try {
 			const s = await daemon<DialState>('dial.get', id, { profile });
 			if (token !== dialToken || id !== deviceId) return;
@@ -72,7 +87,6 @@
 		} catch (e) {
 			if (token !== dialToken || id !== deviceId) return;
 			dialError = errorText(e);
-			dialNote = { ok: false, text: dialError };
 		} finally {
 			if (token === dialToken) dialLoading = false;
 		}
@@ -82,32 +96,25 @@
 		const token = ++loadToken;
 		dialToken++;
 		caps = null;
-		profiles = null;
-		selectedProfile = null;
-		loadedProfile = null;
-		hasLoaded = false;
-		profileNeeded = false;
-		dial = null;
-		dialChoice = null;
 		dialLoading = false;
 		dialError = null;
-		dialNote = null;
-		oled = null;
-		oledNote = null;
-		openConfirm = null;
+		oledError = null;
 
 		try {
 			const [c, o] = await Promise.all([
 				daemon<Capabilities>('capabilities', id),
 				wantOled
 					? daemon<OledState>('oled.get', id).catch((e) => {
-							if (token === loadToken) oledNote = { ok: false, text: errorText(e) };
+							if (token === loadToken) oledError = errorText(e);
 							return null;
 						})
 					: Promise.resolve(null)
 			]);
 			if (token !== loadToken) return;
 			caps = c;
+			lastFeatures = [...c.features];
+			lastDialModes = [...c.dial_modes];
+			lastDeviceName = c.name;
 			if (o) {
 				oled = o;
 				oledBright = o.brightness ?? 100;
@@ -128,7 +135,7 @@
 					profileNeeded = true;
 					return;
 				} else {
-					dialNote = { ok: false, text: 'The keyboard did not report any onboard profiles.' };
+					dialError = 'The keyboard did not report any onboard profiles.';
 					return;
 				}
 			} else {
@@ -139,9 +146,9 @@
 			await loadDial(id, p);
 		} catch (e) {
 			if (token !== loadToken) return;
-			const note = { ok: false, text: errorText(e) };
-			if (wantDial) dialNote = note;
-			if (wantOled) oledNote = note;
+			const msg = errorText(e);
+			if (wantDial) dialError = msg;
+			if (wantOled) oledError = msg;
 		}
 	}
 
@@ -149,79 +156,179 @@
 		const id = deviceId;
 		const d = hasDial;
 		const o = hasOled;
-		if (present) untrack(() => initDevice(id, d, o));
+		if (id !== loadedFor) {
+			loadedFor = id;
+			loadToken++;
+			dialToken++;
+			caps = null;
+			lastFeatures = [];
+			lastDialModes = [];
+			lastDeviceName = '';
+			profiles = null;
+			selectedProfile = null;
+			loadedProfile = null;
+			hasLoaded = false;
+			profileNeeded = false;
+			dial = null;
+			dialChoice = null;
+			dialLoading = false;
+			dialError = null;
+			oled = null;
+			oledError = null;
+			batchResults = null;
+			saving = false;
+		}
+		if (present) {
+			const dev = untrack(() => device);
+			if (dev) {
+				lastFeatures = [...dev.features];
+				lastDeviceName = dev.name;
+			}
+			untrack(() => initDevice(id, d, o));
+		} else {
+			loadToken++;
+			dialToken++;
+			caps = null;
+			dialLoading = false;
+			saving = false;
+		}
 	});
 
 	function switchProfile(p: number) {
-		if (!Number.isFinite(p) || dialBusy || (p === selectedProfile && !dialError)) return;
+		if (!Number.isFinite(p) || saving || (p === selectedProfile && !dialError)) return;
 		selectedProfile = p;
 		profileNeeded = false;
+		batchResults = null;
 		loadDial(deviceId, p);
 	}
 
 	const dialReady = $derived(!!dial && selectedProfile !== null && loadedProfile === selectedProfile && !dialLoading && !dialError);
+	const dialDirty = $derived(hasDial && dialReady && !!dialChoice && dialChoice !== dial?.mode);
+	const oledDirty = $derived(hasOled && !!oled && Math.round(oledBright) !== oled.brightness);
 
-	async function saveDial() {
-		if (!dialChoice || selectedProfile === null) return;
+	function discardDial() {
+		if (dial) dialChoice = dial.mode;
+	}
+	function discardOled() {
+		if (oled) oledBright = oled.brightness ?? 100;
+	}
+	function discardAll() {
+		discardDial();
+		discardOled();
+	}
+
+	const stagedItems = $derived.by((): StagedWriteItem[] => {
+		const out: StagedWriteItem[] = [];
+		if (dialDirty && selectedProfile !== null && dialChoice) {
+			out.push({
+				id: 'dial',
+				label: `Profile ${selectedProfile} · Dial mode`,
+				before: dialModeLabel(dial?.mode),
+				after: dialModeLabel(dialChoice)
+			});
+		}
+		if (oledDirty && oled) {
+			out.push({
+				id: 'oled',
+				label: 'Screen brightness',
+				before: `${oled.brightness ?? '?'}%`,
+				after: `${Math.round(oledBright)}%`
+			});
+		}
+		return out;
+	});
+
+	const drawerDisabled = $derived(
+		!present || !caps || saving || (dialDirty && dialLocked) || (oledDirty && oledLocked)
+	);
+	const drawerWarning = $derived(
+		`Writes ${stagedItems.length} ${stagedItems.length === 1 ? 'setting' : 'settings'} sequentially to the keyboard's onboard memory, so they work without uncoil. Change them back and save again to undo.`
+	);
+	const drawerSnapshotKey = $derived(
+		`${deviceId}|${stagedItems.map((it) => `${it.id}:${it.before}->${it.after}`).join('|')}`
+	);
+
+	function removeStagedItem(id: string) {
+		if (id === 'dial') discardDial();
+		else if (id === 'oled') discardOled();
+	}
+
+	async function saveAll() {
+		if (!present || !caps || saving || stagedItems.length === 0) return;
 		const id = deviceId;
+		const tokenAtStart = loadToken;
+		const dialTokenAtStart = dialToken;
+		const willWriteDial = dialDirty && selectedProfile !== null && !!dialChoice && !dialLocked;
+		const willWriteOled = oledDirty && !!oled && !oledLocked;
 		const profile = selectedProfile;
-		const requested = dialChoice;
-		dialBusy = true;
-		dialNote = null;
+		const requestedDial = willWriteDial ? dialChoice : null;
+		const requestedOled = willWriteOled ? Math.round(oledBright) : null;
+		const outcomes: StagedWriteOutcome[] = [];
+
+		saving = true;
+		batchResults = null;
 		try {
-			const r = await daemon<WriteResult<DialState>>('dial.set', id, { mode: requested, profile, write: true });
-			if (id !== deviceId || profile !== selectedProfile) return;
-			dial = r.after;
-			if (r.verified) dialChoice = r.after.mode;
-			dialNote = r.unchanged
-				? { ok: true, text: 'It was already in that mode.' }
-				: r.verified
-					? { ok: true, text: `Saved on Profile ${profile}. The keyboard reads back ${dialModeLabel(r.after.mode)}.` }
-					: { ok: false, text: `Requested ${dialModeLabel(requested)} on Profile ${profile}, but the keyboard reads back ${dialModeLabel(r.after.mode)}.` };
-		} catch (e) {
-			if (id !== deviceId || profile !== selectedProfile) return;
-			dialNote = { ok: false, text: errorText(e) };
+			if (requestedDial && profile !== null) {
+				const label = `Profile ${profile} · Dial mode`;
+				try {
+					const r = await daemon<WriteResult<DialState>>('dial.set', id, { mode: requestedDial, profile, write: true });
+					if (id !== deviceId || tokenAtStart !== loadToken || dialTokenAtStart !== dialToken || profile !== selectedProfile) return;
+					dial = r.after;
+					if (r.unchanged) {
+						dialChoice = r.after.mode;
+						outcomes.push({ id: 'dial', label, status: 'unchanged', detail: `Already set to ${dialModeLabel(r.after.mode)}.` });
+					} else if (r.verified) {
+						dialChoice = r.after.mode;
+						outcomes.push({ id: 'dial', label, status: 'verified', detail: `Saved on Profile ${profile}. Reads back ${dialModeLabel(r.after.mode)}.` });
+					} else {
+						outcomes.push({
+							id: 'dial',
+							label,
+							status: 'mismatch',
+							detail: `Requested ${dialModeLabel(requestedDial)} on Profile ${profile}, but reads back ${dialModeLabel(r.after.mode)}.`
+						});
+					}
+				} catch (e) {
+					if (id !== deviceId || tokenAtStart !== loadToken || dialTokenAtStart !== dialToken || profile !== selectedProfile) return;
+					outcomes.push({ id: 'dial', label, status: 'failed', detail: errorText(e) });
+				}
+			}
+
+			if (requestedOled !== null) {
+				const label = 'Screen brightness';
+				try {
+					const r = await daemon<WriteResult<number>>('oled.set', id, { brightness: requestedOled, write: true });
+					if (id !== deviceId || tokenAtStart !== loadToken) return;
+					if (oled) oled = { ...oled, brightness: r.after };
+					if (r.unchanged) {
+						oledBright = r.after;
+						outcomes.push({ id: 'oled', label, status: 'unchanged', detail: `Already set to ${r.after}%.` });
+					} else if (r.verified) {
+						oledBright = r.after;
+						outcomes.push({ id: 'oled', label, status: 'verified', detail: `Saved. Reads back ${r.after}%.` });
+					} else {
+						outcomes.push({
+							id: 'oled',
+							label,
+							status: 'mismatch',
+							detail: `Requested ${requestedOled}%, but reads back ${r.after}%.`
+						});
+					}
+				} catch (e) {
+					if (id !== deviceId || tokenAtStart !== loadToken) return;
+					outcomes.push({ id: 'oled', label, status: 'failed', detail: errorText(e) });
+				}
+			}
+
+			if (id !== deviceId || tokenAtStart !== loadToken) return;
+			batchResults = outcomes;
 		} finally {
-			dialBusy = false;
+			if (id === deviceId && tokenAtStart === loadToken) saving = false;
 		}
 	}
 
-	async function saveOled() {
-		const id = deviceId;
-		const requested = Math.round(oledBright);
-		oledBusy = true;
-		oledNote = null;
-		try {
-			const r = await daemon<WriteResult<number>>('oled.set', id, { brightness: requested, write: true });
-			if (id !== deviceId) return;
-			if (oled) oled.brightness = r.after;
-			oledNote = r.unchanged
-				? { ok: true, text: 'It was already at that brightness.' }
-				: r.verified
-					? { ok: true, text: `Saved. The screen reads back ${r.after}%.` }
-					: { ok: false, text: `Requested ${requested}%, but the screen reads back ${r.after}%.` };
-		} catch (e) {
-			if (id !== deviceId) return;
-			oledNote = { ok: false, text: errorText(e) };
-		} finally {
-			oledBusy = false;
-		}
-	}
-
-	const dialWarning = $derived(
-		dial?.mode
-			? `Saves the dial mode on Profile ${selectedProfile ?? '?'} in the keyboard's memory. Choose ${dialModeLabel(dial.mode)} and save again to undo.`
-			: `Saves the dial mode on Profile ${selectedProfile ?? '?'} in the keyboard's memory. Pick another mode and save again to change it back.`
-	);
-	const dialSummary = $derived(
-		selectedProfile !== null && dialChoice
-			? `Profile ${selectedProfile} · Dial mode · ${dialModeLabel(dial?.mode)} → ${dialModeLabel(dialChoice)}`
-			: undefined
-	);
-	const oledSummary = $derived(
-		oled ? `Screen brightness · ${oled.brightness ?? '?'}% → ${Math.round(oledBright)}%` : undefined
-	);
 	const lower = (s: string | null) => (s ? s.toLowerCase().replace(/_/g, ' ').replace(/^\w/, (c) => c.toUpperCase()) : '—');
+	const barWidth = $derived(Math.max(0, Math.min(44, (Math.round(oledBright) / 100) * 44)));
 </script>
 
 {#if !pipe.loaded}
@@ -237,7 +344,7 @@
 					<select
 						class="input"
 						value={selectedProfile === null ? '' : String(selectedProfile)}
-						disabled={dialBusy || dialLoading}
+						disabled={saving || dialLoading || !present}
 						onchange={(e) => switchProfile(Number(e.currentTarget.value))}
 					>
 						{#if selectedProfile === null}
@@ -254,6 +361,82 @@
 		{/snippet}
 
 		<CheckNotice {deviceId} {caps} features={gated} {onchecks} />
+		{#if hasDial || hasOled}
+			<section class="callout-card" aria-label="Command dial and screen location">
+				<svg class="corner-svg" viewBox="0 0 220 84" width="220" height="84" aria-hidden="true">
+					<!-- Top-left keyboard case cutaway -->
+					<path d="M8 78 L8 18 Q8 8 18 8 L212 8 L212 78" fill="var(--case)" stroke="var(--case-edge)" stroke-width="1.25" />
+					<!-- Recessed key plate and subtle keycap row -->
+					<rect x="20" y="54" width="180" height="24" rx="3" fill="var(--plate)" />
+					<rect x="24" y="58" width="24" height="18" rx="3" fill="var(--cap)" stroke="var(--cap-edge)" stroke-width="1" />
+					<rect x="52" y="58" width="24" height="18" rx="3" fill="var(--cap)" stroke="var(--cap-edge)" stroke-width="1" />
+					<rect x="80" y="58" width="24" height="18" rx="3" fill="var(--cap)" stroke="var(--cap-edge)" stroke-width="1" />
+					<rect x="108" y="58" width="24" height="18" rx="3" fill="var(--cap)" stroke="var(--cap-edge)" stroke-width="1" />
+					<rect x="136" y="58" width="24" height="18" rx="3" fill="var(--cap)" stroke="var(--cap-edge)" stroke-width="1" />
+					<rect x="164" y="58" width="32" height="18" rx="3" fill="var(--cap)" stroke="var(--cap-edge)" stroke-width="1" />
+					<!-- Command dial (top-left) -->
+					{#if hasDial}
+						{#if dialDirty}
+							<circle cx="36" cy="34" r="20.5" fill="none" stroke="var(--color-changed)" stroke-width="1.25" stroke-dasharray="3 2" />
+						{/if}
+						<circle cx="36" cy="34" r="17" fill="var(--cap-skirt)" stroke="var(--case-edge)" stroke-width="1" />
+						{#each DIAL_KNURLS as k, i (i)}
+							<line x1={k.x1} y1={k.y1} x2={k.x2} y2={k.y2} stroke="var(--seam-line)" stroke-width="1" stroke-linecap="round" />
+						{/each}
+						<circle cx="36" cy="34" r="12.5" fill="var(--cap)" stroke="var(--cap-edge)" stroke-width="1" />
+						<circle cx="36" cy="25.5" r="1.8" fill={dialDirty ? 'var(--color-changed)' : 'var(--color-ink-3)'} />
+					{/if}
+					<!-- Recessed OLED screen beside the dial -->
+					{#if hasOled}
+						{#if oledDirty}
+							<rect x="63" y="18" width="60" height="30" rx="4.5" fill="none" stroke="var(--color-changed)" stroke-width="1.25" stroke-dasharray="3 2" />
+						{/if}
+						<rect x="66" y="21" width="54" height="24" rx="3" fill="#1a1816" stroke="var(--case-edge)" stroke-width="1" />
+						<rect x="71" y="30" width="44" height="6" rx="2" fill="rgb(255 255 255 / 0.14)" />
+						<rect x="71" y="30" width={barWidth} height="6" rx="2" fill="rgb(238 234 228 / 0.88)" />
+					{/if}
+					<!-- Callout leaders -->
+					{#if hasDial}
+						<line x1="19" y1="34" x2="12" y2="34" stroke="var(--color-seam-2)" stroke-width="1" />
+					{/if}
+					{#if hasOled}
+						<line x1="120" y1="33" x2="140" y2="33" stroke="var(--color-seam-2)" stroke-width="1" />
+						<text x="145" y="36" class="callout-label">OLED</text>
+					{/if}
+				</svg>
+				<div class="callout-copy">
+					<p class="callout-title">Top-left control corner</p>
+					<dl class="callout-stats">
+						{#if hasDial}
+							<div>
+								<dt>Command dial</dt>
+								<dd>
+									{#if dialDirty}
+										<span>{dialModeLabel(dial?.mode)} → {dialModeLabel(dialChoice)}</span>
+										<span class="callout-tag">Preview</span>
+									{:else}
+										<span>{dial ? dialModeLabel(dial.mode) : 'Reading…'}</span>
+									{/if}
+								</dd>
+							</div>
+						{/if}
+						{#if hasOled}
+							<div>
+								<dt>OLED screen</dt>
+								<dd class="num">
+									{#if oledDirty}
+										<span>{oled?.brightness ?? '?'}% → {Math.round(oledBright)}%</span>
+										<span class="callout-tag">Preview</span>
+									{:else}
+										<span>{oled ? `${oled.brightness ?? '—'}% brightness` : 'Reading…'}</span>
+									{/if}
+								</dd>
+							</div>
+						{/if}
+					</dl>
+				</div>
+			</section>
+		{/if}
 		<div class="grid">
 			{#if hasDial}
 				<section class="card" aria-labelledby="dial-title">
@@ -264,7 +447,7 @@
 						<p class="note">
 							What turning the dial does.{#if selectedProfile !== null} Editing Profile {selectedProfile}{profiles?.active === selectedProfile ? ' (active)' : profiles?.active != null ? ` (Profile ${profiles.active} is active)` : ''}.{/if}
 						</p>
-						<fieldset class="card-edit" disabled={dialLocked || !dialReady || dialBusy}>
+						<fieldset class="card-edit" disabled={dialLocked || !dialReady || saving || !caps || !present}>
 							<OptionList
 								label="Dial mode"
 								options={dialModes.map((m) => ({ value: m, label: DIAL_MODES[m] ?? m, note: m === 'VOLUME' ? 'Tested' : undefined }))}
@@ -274,23 +457,19 @@
 							/>
 						</fieldset>
 						<p class="note">Volume is tested. The others are sent exactly as Synapse sends them; whether the keyboard acts on them without Synapse hasn't been checked yet.</p>
-						<WriteButton
-							label="Save to keyboard"
-							summary={dialSummary}
-							warning={dialWarning}
-							snapshotKey="{deviceId}|dial|p{selectedProfile ?? ''}|{dial?.mode ?? ''}|{dialChoice ?? ''}"
-							isOpen={openConfirm === 'dial'}
-							onopenchange={(open) => (openConfirm = open ? 'dial' : openConfirm === 'dial' ? null : openConfirm)}
-							disabled={!dialChoice || !dialReady || dialChoice === dial?.mode || dialLocked}
-							busy={dialBusy}
-							onconfirm={saveDial}
-						/>
-					{/if}
-					{#if dialNote}
-						<p class="outcome" class:bad={!dialNote.ok} role="status">{dialNote.text}</p>
-						{#if dialError}
-							<button type="button" class="btn-quiet" disabled={dialLoading || dialBusy} onclick={() => (selectedProfile !== null ? loadDial(deviceId, selectedProfile) : initDevice(deviceId, hasDial, hasOled))}>Retry</button>
+						{#if dialDirty && selectedProfile !== null}
+							<div class="diff-row" in:fade={{ duration: ms(140) }}>
+								<div class="diff-info">
+									<span class="changed-dot" aria-hidden="true"></span>
+									<span>Profile {selectedProfile} · {dialModeLabel(dial?.mode)} → {dialModeLabel(dialChoice)}</span>
+								</div>
+								<button type="button" class="btn-quiet diff-discard" disabled={saving} onclick={discardDial}>Discard</button>
+							</div>
 						{/if}
+					{/if}
+					{#if dialError}
+						<p class="outcome bad" role="alert">{dialError}</p>
+						<button type="button" class="btn-quiet" disabled={dialLoading || saving || !present} onclick={() => (selectedProfile !== null ? loadDial(deviceId, selectedProfile) : initDevice(deviceId, hasDial, hasOled))}>Retry</button>
 					{/if}
 				</section>
 			{/if}
@@ -298,19 +477,17 @@
 				<section class="card" aria-labelledby="oled-title">
 					<h2 id="oled-title" class="section-title">Screen</h2>
 					<p class="note">The keyboard's small display.</p>
-					<Slider label="Brightness" min={0} max={100} bind:value={oledBright} format={(v) => `${Math.round(v)}%`} disabled={oledLocked || oledBusy || !oled} />
-					<WriteButton
-						label="Save brightness"
-						summary={oledSummary}
-						warning="Saves the screen brightness in the keyboard's memory. It was {oled?.brightness ?? '?'}% before."
-						snapshotKey="{deviceId}|oled|{oled?.brightness ?? ''}|{Math.round(oledBright)}"
-						isOpen={openConfirm === 'oled'}
-						onopenchange={(open) => (openConfirm = open ? 'oled' : openConfirm === 'oled' ? null : openConfirm)}
-						disabled={!oled || Math.round(oledBright) === oled.brightness || oledLocked}
-						busy={oledBusy}
-						onconfirm={saveOled}
-					/>
-					{#if oledNote}<p class="outcome" class:bad={!oledNote.ok} role="status">{oledNote.text}</p>{/if}
+					<Slider label="Brightness" min={0} max={100} bind:value={oledBright} format={(v) => `${Math.round(v)}%`} disabled={oledLocked || saving || !oled || !caps || !present} />
+					{#if oledDirty && oled}
+						<div class="diff-row" in:fade={{ duration: ms(140) }}>
+							<div class="diff-info">
+								<span class="changed-dot" aria-hidden="true"></span>
+								<span>{oled.brightness ?? '?'}% → {Math.round(oledBright)}%</span>
+							</div>
+							<button type="button" class="btn-quiet diff-discard" disabled={saving} onclick={discardOled}>Discard</button>
+						</div>
+					{/if}
+					{#if oledError}<p class="outcome bad" role="alert">{oledError}</p>{/if}
 					{#if oled}
 						<dl class="readout">
 							<div><dt>Dims after</dt><dd class="num">{oled.time_to_dim_minutes ?? '—'} min</dd></div>
@@ -326,6 +503,23 @@
 				<p class="note">This device has no dial or screen.</p>
 			{/if}
 		</div>
+		{#if hasDial || hasOled}
+			<div class="drawer-wrap">
+				<WriteReviewDrawer
+					deviceName={deviceLabel}
+					items={stagedItems}
+					warning={drawerWarning}
+					snapshotKey={drawerSnapshotKey}
+					disabled={drawerDisabled}
+					busy={saving}
+					results={batchResults}
+					onremove={removeStagedItem}
+					ondiscard={discardAll}
+					onconfirm={saveAll}
+					ondismissresults={() => (batchResults = null)}
+				/>
+			</div>
+		{/if}
 	</Workspace>
 {/if}
 
@@ -354,6 +548,67 @@
 		white-space: nowrap;
 		border: 0;
 	}
+	.callout-card {
+		display: grid;
+		grid-template-columns: 220px minmax(0, 1fr);
+		align-items: center;
+		gap: 18px;
+		max-width: 980px;
+		padding: 14px 18px;
+		border: var(--hair);
+		border-radius: var(--radius-lg);
+		background: var(--color-surface);
+	}
+	.corner-svg {
+		display: block;
+		flex: none;
+	}
+	.callout-label {
+		fill: var(--color-ink-3);
+		font-family: var(--font-sans);
+		font-size: 10px;
+		font-weight: 500;
+	}
+	.callout-copy {
+		display: grid;
+		gap: 8px;
+		min-width: 0;
+	}
+	.callout-title {
+		margin: 0;
+		color: var(--color-ink-3);
+		font-size: 12px;
+		font-weight: 500;
+	}
+	.callout-stats {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 10px 24px;
+		margin: 0;
+	}
+	.callout-stats div {
+		display: grid;
+		gap: 2px;
+	}
+	.callout-stats dd {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 6px;
+		color: var(--color-ink);
+		font-size: 13px;
+		font-weight: 600;
+	}
+	.callout-tag {
+		padding: 0 6px;
+		border: var(--hair);
+		border-radius: var(--radius-sm);
+		background: var(--color-raised);
+		color: var(--color-ink-3);
+		font-size: 11px;
+		font-weight: 500;
+		line-height: 16px;
+	}
 	.grid {
 		display: grid;
 		grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -379,8 +634,39 @@
 	.card-edit:disabled {
 		opacity: 0.45;
 	}
-	.card :global(.write:has(.confirm)) {
-		width: 100%;
+	.diff-row {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		justify-content: space-between;
+		gap: 8px 12px;
+		padding: 8px 10px;
+		border: var(--hair);
+		border-radius: var(--radius);
+		background: var(--color-raised);
+		font-size: 12px;
+		color: var(--color-ink-2);
+	}
+	.diff-info {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		min-width: 0;
+	}
+	.changed-dot {
+		width: 7px;
+		height: 7px;
+		flex: none;
+		border-radius: 50%;
+		background: var(--color-changed);
+	}
+	.diff-discard {
+		height: 28px;
+		padding: 0 10px;
+		font-size: 12px;
+	}
+	.drawer-wrap {
+		max-width: 980px;
 	}
 	.note {
 		margin: 0;
@@ -409,6 +695,9 @@
 		font-weight: 500;
 	}
 	@container view (max-width: 640px) {
+		.callout-card {
+			grid-template-columns: minmax(0, 1fr);
+		}
 		.grid {
 			grid-template-columns: minmax(0, 1fr);
 		}
