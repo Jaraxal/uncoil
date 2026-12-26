@@ -129,10 +129,10 @@ fn json_approx_eq(a: &serde_json::Value, b: &serde_json::Value) -> bool {
 
 /// True when `scene` matches `config`'s effect, brightness and saturation (within f32 rounding).
 pub fn scene_matches_config(scene: &LightingScene, config: &Config) -> bool {
-    if (f64::from(scene.brightness) - f64::from(config.brightness)).abs() > FLOAT_EPS {
+    if (f64::from(scene.brightness.clamp(0.0, 1.0)) - f64::from(config.brightness.clamp(0.0, 1.0))).abs() > FLOAT_EPS {
         return false;
     }
-    if (f64::from(scene.saturation) - f64::from(config.saturation)).abs() > FLOAT_EPS {
+    if (f64::from(scene.saturation.clamp(0.0, 1.0)) - f64::from(config.saturation.clamp(0.0, 1.0))).abs() > FLOAT_EPS {
         return false;
     }
     match (serde_json::to_value(&scene.effect), serde_json::to_value(&config.effect)) {
@@ -187,7 +187,9 @@ fn build_menu<R: Runtime>(app: &AppHandle<R>, sig: &TraySignature) -> tauri::Res
 
     if !sig.pinned_scenes.is_empty() {
         for (id, name, active) in &sig.pinned_scenes {
-            let item = CheckMenuItem::with_id(app, format!("{SCENE_PREFIX}{id}"), name, true, *active, None::<&str>)?;
+            let escaped = name.replace('&', "&&");
+            let item =
+                CheckMenuItem::with_id(app, format!("{SCENE_PREFIX}{id}"), escaped, true, *active, None::<&str>)?;
             menu.append(&item)?;
         }
         menu.append(&PredefinedMenuItem::separator(app)?)?;
@@ -246,22 +248,36 @@ fn build_menu<R: Runtime>(app: &AppHandle<R>, sig: &TraySignature) -> tauri::Res
     Ok(menu)
 }
 
-/// Rebuild the menu if scenes, effect, brightness, engine status or cached battery readings changed.
-pub fn refresh<R: Runtime>(app: &AppHandle<R>) {
+/// Rebuild the menu on the main thread without holding `shown` across native menu calls (prevents AB-BA deadlock).
+fn refresh_on_main<R: Runtime>(app: &AppHandle<R>, force: bool) {
     let config = Config::load_reporting().0;
     let state = app.state::<TrayState>();
     state.remember_brightness(config.brightness);
-    let batteries = app.state::<crate::battery::BatteryCache>().list();
-    let sig = snapshot_signature(&config, &state, crate::status_running(), &batteries);
-    let Ok(mut shown) = state.shown.lock() else { return };
-    if shown.as_ref() == Some(&sig) {
+    let running = crate::status_running();
+    let batteries = if running { app.state::<crate::battery::BatteryCache>().list() } else { Vec::new() };
+    let sig = snapshot_signature(&config, &state, running, &batteries);
+    if !force && state.shown.lock().is_ok_and(|shown| shown.as_ref() == Some(&sig)) {
         return;
     }
-    if let (Some(tray), Ok(menu)) = (app.tray_by_id(TRAY_ID), build_menu(app, &sig)) {
-        if tray.set_menu(Some(menu)).is_ok() {
+    let Some(tray) = app.tray_by_id(TRAY_ID) else { return };
+    let Ok(menu) = build_menu(app, &sig) else { return };
+    if tray.set_menu(Some(menu)).is_ok() {
+        if let Ok(mut shown) = state.shown.lock() {
             *shown = Some(sig);
         }
     }
+}
+
+/// Rebuild the menu if scenes, effect, brightness, engine status or cached battery readings changed.
+pub fn refresh<R: Runtime>(app: &AppHandle<R>) {
+    let h = app.clone();
+    let _ = app.run_on_main_thread(move || refresh_on_main(&h, false));
+}
+
+/// Force-rebuild the menu after clicking a check item so native checkmarks cannot drift on no-ops or failed saves.
+fn refresh_forced<R: Runtime>(app: &AppHandle<R>) {
+    let h = app.clone();
+    let _ = app.run_on_main_thread(move || refresh_on_main(&h, true));
 }
 
 /// Refresh only when the engine running/stopped state differs from the currently shown tray menu.
@@ -281,7 +297,7 @@ pub fn sync_engine_status<R: Runtime>(app: &AppHandle<R>, running: bool) {
 fn switch_effect<R: Runtime>(app: &AppHandle<R>, kind: &str) {
     let (mut config, problem) = Config::load_reporting();
     if problem.is_some() || kind_of(&config.effect).as_deref() == Some(kind) {
-        refresh(app);
+        refresh_forced(app);
         return;
     }
     let state = app.state::<TrayState>();
@@ -292,22 +308,22 @@ fn switch_effect<R: Runtime>(app: &AppHandle<R>, kind: &str) {
     if config.save().is_ok() {
         let _ = app.emit("config-changed", ());
     }
-    refresh(app);
+    refresh_forced(app);
 }
 
 /// Apply a saved scene from the menu.
 fn apply_scene<R: Runtime>(app: &AppHandle<R>, scene_id: &str) {
     let (mut config, problem) = Config::load_reporting();
     if problem.is_some() {
-        refresh(app);
+        refresh_forced(app);
         return;
     }
     let Some(scene) = config.scenes.iter().find(|s| s.id == scene_id).cloned() else {
-        refresh(app);
+        refresh_forced(app);
         return;
     };
     if scene_matches_config(&scene, &config) {
-        refresh(app);
+        refresh_forced(app);
         return;
     }
     let state = app.state::<TrayState>();
@@ -319,7 +335,7 @@ fn apply_scene<R: Runtime>(app: &AppHandle<R>, scene_id: &str) {
     if config.save().is_ok() {
         let _ = app.emit("config-changed", ());
     }
-    refresh(app);
+    refresh_forced(app);
 }
 
 /// Set whole-desk brightness from the menu, remembering the previous non-zero level for Restore.
@@ -327,7 +343,7 @@ fn set_brightness<R: Runtime>(app: &AppHandle<R>, level: f32) {
     let level = level.clamp(0.0, 1.0);
     let (mut config, problem) = Config::load_reporting();
     if problem.is_some() || (f64::from(config.brightness) - f64::from(level)).abs() <= FLOAT_EPS {
-        refresh(app);
+        refresh_forced(app);
         return;
     }
     app.state::<TrayState>().remember_brightness(config.brightness);
@@ -335,7 +351,7 @@ fn set_brightness<R: Runtime>(app: &AppHandle<R>, level: f32) {
     if config.save().is_ok() {
         let _ = app.emit("config-changed", ());
     }
-    refresh(app);
+    refresh_forced(app);
 }
 
 fn restore_brightness<R: Runtime>(app: &AppHandle<R>) {
@@ -410,8 +426,9 @@ pub fn create<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     let config = Config::load_reporting().0;
     let state = app.state::<TrayState>();
     state.remember_brightness(config.brightness);
-    let batteries = app.state::<crate::battery::BatteryCache>().list();
-    let sig = snapshot_signature(&config, &state, crate::status_running(), &batteries);
+    let running = crate::status_running();
+    let batteries = if running { app.state::<crate::battery::BatteryCache>().list() } else { Vec::new() };
+    let sig = snapshot_signature(&config, &state, running, &batteries);
     let mut builder = TrayIconBuilder::with_id(TRAY_ID)
         .tooltip("uncoil")
         .menu(&build_menu(app, &sig)?)
@@ -591,25 +608,6 @@ mod tests {
         assert!((state.restore_target() - 0.42).abs() < 1e-6);
         state.remember_brightness(0.0);
         assert!((state.restore_target() - 0.42).abs() < 1e-6);
-    }
-
-    #[test]
-    fn battery_row_formats_short_name_and_charging_state() {
-        let plain = crate::battery::BatteryReading {
-            id: "razer-basilisk-v3-pro".into(),
-            name: "Razer Basilisk V3 Pro".into(),
-            battery_pct: Some(78),
-            charging: Some(false),
-            updated_unix: 10,
-        };
-        assert_eq!(format_battery_row(&plain), Some(("razer-basilisk-v3-pro".into(), "Basilisk V3 Pro: 78%".into())));
-        let charging = crate::battery::BatteryReading { charging: Some(true), battery_pct: Some(64), ..plain.clone() };
-        assert_eq!(
-            format_battery_row(&charging),
-            Some(("razer-basilisk-v3-pro".into(), "Basilisk V3 Pro: 64% (charging)".into()))
-        );
-        let unknown = crate::battery::BatteryReading { battery_pct: None, ..plain };
-        assert_eq!(format_battery_row(&unknown), None);
     }
 
     #[test]

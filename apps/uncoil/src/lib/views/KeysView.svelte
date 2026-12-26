@@ -498,6 +498,7 @@
 			e.preventDefault();
 			e.stopPropagation();
 			e.stopImmediatePropagation();
+			if (e.repeat) return;
 			if (e.code === 'Escape') {
 				stopCapture(true);
 				return;

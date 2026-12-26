@@ -91,19 +91,33 @@ fn request_close_or_quit<R: tauri::Runtime>(app: &tauri::AppHandle<R>, exit_app:
         }
         return;
     };
+    let mut show_existing = false;
     let epoch = {
         let state = app.state::<CloseState>();
         let Ok(mut s) = state.0.lock() else { return };
         if s.closing {
-            s.exit_app |= exit_app;
-            return;
+            if !s.exit_app && exit_app {
+                s.exit_app = true;
+                s.acked = false;
+                s.epoch = s.epoch.wrapping_add(1);
+                s.epoch
+            } else {
+                show_existing = exit_app && s.exit_app;
+                drop(s);
+                if show_existing {
+                    tray::open_window(app);
+                }
+                return;
+            }
+        } else {
+            s.closing = true;
+            s.acked = false;
+            s.exit_app = exit_app;
+            s.epoch = s.epoch.wrapping_add(1);
+            s.epoch
         }
-        s.closing = true;
-        s.acked = false;
-        s.exit_app = exit_app;
-        s.epoch = s.epoch.wrapping_add(1);
-        s.epoch
     };
+    let _ = show_existing;
     if window.emit("flush-save", ()).is_err() {
         let _ = window.destroy();
         if exit_app {
@@ -115,29 +129,19 @@ fn request_close_or_quit<R: tauri::Runtime>(app: &tauri::AppHandle<R>, exit_app:
     let win = window.clone();
     std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_millis(1500));
-        let (destroy_now, exit_now, wait_quit) = app_handle
+        let (destroy_now, exit_now) = app_handle
             .state::<CloseState>()
             .0
             .lock()
             .map(|s| {
-                let active = s.closing && s.epoch == epoch && !s.acked;
-                let still_quitting = s.closing && s.epoch == epoch && s.exit_app;
-                (active, active && s.exit_app, still_quitting)
+                // Once the frontend acknowledges flush-save, let finish_close decide so slow saves are never discarded.
+                let unacked = s.closing && s.epoch == epoch && !s.acked;
+                (unacked, unacked && s.exit_app)
             })
-            .unwrap_or((false, false, false));
+            .unwrap_or((false, false));
         if destroy_now {
             let _ = win.destroy();
             if exit_now {
-                app_handle.exit(0);
-            }
-            return;
-        }
-        if wait_quit {
-            std::thread::sleep(std::time::Duration::from_millis(3500));
-            let force_exit =
-                app_handle.state::<CloseState>().0.lock().is_ok_and(|s| s.closing && s.epoch == epoch && s.exit_app);
-            if force_exit {
-                let _ = win.destroy();
                 app_handle.exit(0);
             }
         }
@@ -199,6 +203,7 @@ fn save_config(
     if force != Some(true) && seen.as_ref().is_some_and(|s| *s != now) {
         return Err("config.json was changed outside the app. Keep your changes or reload the file.".into());
     }
+    config.validate_finite().map_err(|e| format!("invalid config: {e}"))?;
     // The tray remembers the effect and non-zero brightness being left, so its menu can restore them.
     let old = Config::load_reporting().0;
     let tray_state = app.state::<tray::TrayState>();

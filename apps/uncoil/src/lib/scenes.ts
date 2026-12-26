@@ -15,14 +15,26 @@ import type {
 
 export const SCENE_EXPORT_VERSION = 1;
 export const MAX_SCENE_NAME_LEN = 64;
-export const MAX_IMPORTED_SCENES = 50;
+export const MAX_SCENES = 50;
+export const MAX_IMPORTED_SCENES = MAX_SCENES;
+export const MAX_IMPORT_BYTES = 2 * 1024 * 1024;
 
 const MAX_STUDIO_LAYERS = 64;
 const MAX_COLOR_LIST_LEN = 32;
 const MAX_ID_OR_SHAPE_LEN = 128;
 const MAX_MASK_ITEMS = 512;
-const MAX_IMPORT_BYTES = 512 * 1024;
+const PRETTY_EXPORT_LIMIT = 512 * 1024;
 const FLOAT_EPS = 1e-4;
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?:^|[^\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+
+/** Truncate by Unicode code points so multi-byte characters/emoji are never split into lone surrogates. */
+export function truncateCodePoints(s: string, max: number): string {
+	return Array.from(s).slice(0, max).join('');
+}
+
+function hasLoneSurrogate(s: string): boolean {
+	return LONE_SURROGATE.test(s);
+}
 
 const METER_ORIGINS: ReadonlySet<string> = new Set<MeterOrigin>(['left', 'center']);
 const METER_PALETTES: ReadonlySet<string> = new Set<MeterPalette>(['meter', 'single', 'rainbow']);
@@ -85,8 +97,8 @@ export function sceneMatchesConfig(
 	scene: Pick<LightingScene, 'effect' | 'brightness' | 'saturation'>,
 	config: Pick<Config, 'effect' | 'brightness' | 'saturation'>
 ): boolean {
-	if (Math.abs(scene.brightness - config.brightness) > FLOAT_EPS) return false;
-	if (Math.abs(scene.saturation - config.saturation) > FLOAT_EPS) return false;
+	if (Math.abs(clamp01(scene.brightness) - clamp01(config.brightness)) > FLOAT_EPS) return false;
+	if (Math.abs(clamp01(scene.saturation) - clamp01(config.saturation)) > FLOAT_EPS) return false;
 	return approxEqual(normalizeEffectForCompare(scene.effect), normalizeEffectForCompare(config.effect));
 }
 
@@ -127,7 +139,9 @@ export function exportScenesJson(scenes: LightingScene[]): string {
 			pinned_to_tray: Boolean(s.pinned_to_tray)
 		}))
 	};
-	return `${JSON.stringify(payload, null, 2)}\n`;
+	const pretty = `${JSON.stringify(payload, null, 2)}\n`;
+	if (new TextEncoder().encode(pretty).length <= PRETTY_EXPORT_LIMIT) return pretty;
+	return `${JSON.stringify(payload)}\n`;
 }
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
@@ -142,7 +156,11 @@ function requireFinite(value: unknown, label: string): number {
 	if (typeof value !== 'number' || !Number.isFinite(value)) {
 		throw new Error(`${label} must be a finite number.`);
 	}
-	return value;
+	const f = Math.fround(value);
+	if (!Number.isFinite(f)) {
+		throw new Error(`${label} is outside the supported numeric range.`);
+	}
+	return f;
 }
 
 function requirePositive(value: unknown, label: string): number {
@@ -194,11 +212,14 @@ function requireNonEmptyString(value: unknown, label: string, maxLen: number): s
 	if (typeof value !== 'string') {
 		throw new Error(`${label} must be a string.`);
 	}
+	if (hasLoneSurrogate(value)) {
+		throw new Error(`${label} contains invalid Unicode.`);
+	}
 	const trimmed = value.trim();
 	if (!trimmed) {
 		throw new Error(`${label} cannot be empty.`);
 	}
-	if (trimmed.length > maxLen) {
+	if (Array.from(trimmed).length > maxLen) {
 		throw new Error(`${label} is too long (maximum ${maxLen} characters).`);
 	}
 	return trimmed;
@@ -214,10 +235,14 @@ function parseMask(raw: unknown, prefix: string, connected: Set<string>, disconn
 		case 'devices': {
 			if (!Array.isArray(raw.ids)) throw new Error(`${prefix} mask.ids must be an array.`);
 			if (raw.ids.length > MAX_MASK_ITEMS) throw new Error(`${prefix} mask.ids has too many entries.`);
-			const ids = raw.ids.map((item, i) => {
+			const seen = new Set<string>();
+			const ids: string[] = [];
+			raw.ids.forEach((item, i) => {
 				const id = requireNonEmptyString(item, `${prefix} mask.ids[${i}]`, MAX_ID_OR_SHAPE_LEN);
+				if (seen.has(id)) return;
+				seen.add(id);
 				if (!connected.has(id)) disconnected.add(id);
-				return id;
+				ids.push(id);
 			});
 			return { kind: 'devices', ids };
 		}
@@ -225,23 +250,33 @@ function parseMask(raw: unknown, prefix: string, connected: Set<string>, disconn
 			const device = requireNonEmptyString(raw.device, `${prefix} mask.device`, MAX_ID_OR_SHAPE_LEN);
 			if (!Array.isArray(raw.shapes)) throw new Error(`${prefix} mask.shapes must be an array.`);
 			if (raw.shapes.length > MAX_MASK_ITEMS) throw new Error(`${prefix} mask.shapes has too many entries.`);
-			const shapes = raw.shapes.map((item, i) =>
-				requireNonEmptyString(item, `${prefix} mask.shapes[${i}]`, MAX_ID_OR_SHAPE_LEN)
-			);
+			const seen = new Set<string>();
+			const shapes: string[] = [];
+			raw.shapes.forEach((item, i) => {
+				const shape = requireNonEmptyString(item, `${prefix} mask.shapes[${i}]`, MAX_ID_OR_SHAPE_LEN);
+				if (seen.has(shape)) return;
+				seen.add(shape);
+				shapes.push(shape);
+			});
 			if (!connected.has(device)) disconnected.add(device);
 			return { kind: 'keys', device, shapes };
 		}
 		case 'lights': {
 			if (!Array.isArray(raw.lights)) throw new Error(`${prefix} mask.lights must be an array.`);
 			if (raw.lights.length > MAX_MASK_ITEMS) throw new Error(`${prefix} mask.lights has too many entries.`);
-			const lights = raw.lights.map((item, i): [string, string] => {
+			const seen = new Set<string>();
+			const lights: [string, string][] = [];
+			raw.lights.forEach((item, i) => {
 				if (!Array.isArray(item) || item.length !== 2) {
 					throw new Error(`${prefix} mask.lights[${i}] must be a [device, shape] pair.`);
 				}
 				const device = requireNonEmptyString(item[0], `${prefix} mask.lights[${i}][0]`, MAX_ID_OR_SHAPE_LEN);
 				const shape = requireNonEmptyString(item[1], `${prefix} mask.lights[${i}][1]`, MAX_ID_OR_SHAPE_LEN);
+				const key = `${device}\0${shape}`;
+				if (seen.has(key)) return;
+				seen.add(key);
 				if (!connected.has(device)) disconnected.add(device);
-				return [device, shape];
+				lights.push([device, shape]);
 			});
 			return { kind: 'lights', lights };
 		}
@@ -315,13 +350,13 @@ function parseLayerEffect(raw: unknown, prefix: string): LayerEffect {
 		case 'reactive':
 			return {
 				kind: 'reactive',
-				color: raw.color === null ? null : requireRgb(raw.color, `${prefix} color`),
+				color: requireOptionalRgb(raw.color, `${prefix} color`),
 				fade_s: requirePositive(raw.fade_s, `${prefix} fade_s`)
 			};
 		case 'ripple':
 			return {
 				kind: 'ripple',
-				color: raw.color === null ? null : requireRgb(raw.color, `${prefix} color`),
+				color: requireOptionalRgb(raw.color, `${prefix} color`),
 				speed: requirePositive(raw.speed, `${prefix} speed`),
 				width: requirePositive(raw.width, `${prefix} width`),
 				fade_s: requirePositive(raw.fade_s, `${prefix} fade_s`)
@@ -374,10 +409,13 @@ function parseEffect(raw: unknown, prefix: string, connected: Set<string>, disco
 		if (!isPlainObject(item)) {
 			throw new Error(`${layerPrefix} must be an object.`);
 		}
-		const name = typeof item.name === 'string' ? item.name.trim().slice(0, MAX_SCENE_NAME_LEN) : '';
 		if (typeof item.name !== 'string') {
 			throw new Error(`${layerPrefix} name must be a string.`);
 		}
+		if (hasLoneSurrogate(item.name)) {
+			throw new Error(`${layerPrefix} name contains invalid Unicode.`);
+		}
+		const name = truncateCodePoints(item.name.trim(), MAX_SCENE_NAME_LEN);
 		return {
 			name,
 			enabled: requireBoolean(item.enabled, `${layerPrefix} enabled`),
@@ -402,8 +440,8 @@ export function parseImportedScenes(
 	if (typeof raw !== 'string') {
 		throw new Error('Scene import must be JSON text.');
 	}
-	if (raw.length > MAX_IMPORT_BYTES) {
-		throw new Error('Scene file is too large (maximum 512 KB).');
+	if (new TextEncoder().encode(raw).length > MAX_IMPORT_BYTES) {
+		throw new Error('Scene file is too large (maximum 2 MB).');
 	}
 	let parsed: unknown;
 	try {
@@ -439,7 +477,10 @@ export function parseImportedScenes(
 		if (typeof entry.name !== 'string') {
 			throw new Error(`${prefix} name must be a string.`);
 		}
-		const name = entry.name.trim().slice(0, MAX_SCENE_NAME_LEN);
+		if (hasLoneSurrogate(entry.name)) {
+			throw new Error(`${prefix} name contains invalid Unicode.`);
+		}
+		const name = truncateCodePoints(entry.name.trim(), MAX_SCENE_NAME_LEN);
 		if (!name) {
 			throw new Error(`${prefix} name cannot be empty.`);
 		}

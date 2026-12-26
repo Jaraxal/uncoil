@@ -31,12 +31,15 @@
 	import Toggle from '#lib/components/Toggle.svelte';
 	import { EFFECTS, effectInfo, swatchFor, type LayerKind } from '#lib/effects.ts';
 	import {
+		MAX_IMPORT_BYTES,
+		MAX_SCENES,
 		MAX_SCENE_NAME_LEN,
 		cloneEffect,
 		exportScenesJson,
 		makeSceneId,
 		parseImportedScenes,
-		sceneMatchesConfig
+		sceneMatchesConfig,
+		truncateCodePoints
 	} from '#lib/scenes.ts';
 	import {
 		KEY_GROUP_PRESETS,
@@ -231,57 +234,93 @@
 	// Picking lights: Brush (explicit Add / Remove) or Marquee rectangle selection, plus quick presets.
 	let selectionTool = $state<'brush' | 'marquee'>('brush');
 	let brushMode = $state<'add' | 'remove'>('add');
+	let dragCheckpointed = false;
+	const pickableDevices = $derived(preview.state.desk.filter((d) => !d.id.startsWith(PC)));
 	const availablePresets = $derived(KEY_GROUP_PRESETS.filter((p) => lightsForPreset(preview.state.desk, p.id).length > 0));
 	const presetActive = (presetId: KeyGroupPresetId) => {
 		if (!zone) return false;
 		const lights = lightsForPreset(preview.state.desk, presetId);
 		return lights.length > 0 && lights.every((l) => hasLight(zone.mask, l));
 	};
+	const sameLights = (a: Light[], b: Light[]) => {
+		if (a.length !== b.length) return false;
+		const set = new Set(a.map(([d, s]) => `${d}\0${s}`));
+		return b.every(([d, s]) => set.has(`${d}\0${s}`));
+	};
 	function pick(h: Hit, phase: 'start' | 'move') {
 		const add = brushMode === 'add';
-		if (phase === 'start') {
+		const light: Light = [h.device, h.shape];
+		const existing = zoneFor(config, { kind: 'lights' });
+		const curLights = existing ? lightsOf(existing.mask) : [];
+		if (hasLight({ kind: 'lights', lights: curLights }, light) === add) return;
+		if (phase === 'start' || !dragCheckpointed) {
 			replacedStudio = false;
 			recordConfigChange('lighting:pick-lights');
-			const z = ensureZoneForEdit(config, { kind: 'lights' }, name);
-			if (!z) return;
-			z.mask = paint(z.mask, [h.device, h.shape], add);
-			return;
+			dragCheckpointed = true;
 		}
-		const z = zoneFor(config, { kind: 'lights' });
-		if (!z) return;
-		z.mask = paint(z.mask, [h.device, h.shape], add);
-	}
-	function handleMarquee(lights: Light[], mode: 'replace' | 'add' | 'subtract') {
-		if (!lights.length && mode !== 'replace') return;
-		replacedStudio = false;
-		recordConfigChange('lighting:pick-lights');
 		const z = ensureZoneForEdit(config, { kind: 'lights' }, name);
 		if (!z) return;
-		if (mode === 'replace') z.mask = { kind: 'lights', lights: [...lights] };
-		else z.mask = paintMany(z.mask, lights, mode === 'add');
+		z.mask = paint(z.mask, light, add);
+	}
+	function toggleSingleLight(light: Light) {
+		const existing = zoneFor(config, { kind: 'lights' });
+		const curLights = existing ? lightsOf(existing.mask) : [];
+		const add = !hasLight({ kind: 'lights', lights: curLights }, light);
+		replacedStudio = false;
+		recordConfigChange();
+		const z = ensureZoneForEdit(config, { kind: 'lights' }, name);
+		if (!z) return;
+		z.mask = paint(z.mask, light, add);
+	}
+	function handleMarquee(lights: Light[], mode: 'replace' | 'add' | 'subtract') {
+		const existing = zoneFor(config, { kind: 'lights' });
+		const curMask: Mask = existing ? existing.mask : { kind: 'lights', lights: [] };
+		const curLights = lightsOf(curMask);
+		if (mode === 'replace') {
+			if (!lights.length && !curLights.length) return;
+			if (sameLights(curLights, lights)) return;
+			replacedStudio = false;
+			recordConfigChange();
+			const z = ensureZoneForEdit(config, { kind: 'lights' }, name);
+			if (!z) return;
+			z.mask = { kind: 'lights', lights: [...lights] };
+			return;
+		}
+		if (!lights.length) return;
+		const nextMask = paintMany(curMask, lights, mode === 'add');
+		if (sameLights(curLights, lightsOf(nextMask))) return;
+		replacedStudio = false;
+		recordConfigChange();
+		const z = ensureZoneForEdit(config, { kind: 'lights' }, name);
+		if (!z) return;
+		z.mask = nextMask;
 	}
 	function applyPreset(presetId: KeyGroupPresetId) {
 		const lights = lightsForPreset(preview.state.desk, presetId);
 		if (!lights.length) return;
 		replacedStudio = false;
-		recordConfigChange('lighting:pick-lights');
+		recordConfigChange();
 		const z = ensureZoneForEdit(config, { kind: 'lights' }, name);
 		if (!z) return;
 		const allOn = lights.every((l) => hasLight(z.mask, l));
 		z.mask = paintMany(z.mask, lights, !allOn);
 	}
 	function handleInvertLights() {
+		const existing = zoneFor(config, { kind: 'lights' });
+		const curMask: Mask = existing ? existing.mask : { kind: 'lights', lights: [] };
+		const next = invertLights(curMask, preview.state.desk);
+		if (sameLights(lightsOf(curMask), lightsOf(next))) return;
 		replacedStudio = false;
-		recordConfigChange('lighting:pick-lights');
+		recordConfigChange();
 		const z = ensureZoneForEdit(config, { kind: 'lights' }, name);
 		if (!z) return;
-		z.mask = invertLights(z.mask, preview.state.desk);
+		z.mask = next;
 	}
 	function handleClearLights() {
 		const z = zoneFor(config, { kind: 'lights' });
 		if (!z || !lightsOf(z.mask).length) return;
 		replacedStudio = false;
-		recordConfigChange('lighting:pick-lights');
+		recordConfigChange();
 		z.mask = { kind: 'lights', lights: [] };
 	}
 	const marked = $derived(target.kind === 'lights' && zone ? markedOf(zone.mask) : undefined);
@@ -453,6 +492,14 @@
 
 	// ---- named lighting scenes (PC-side config only, never writes onboard hardware) ----------------
 	const scenes = $derived(config.scenes ?? []);
+	const uniqueScenes = $derived.by(() => {
+		const seen = new Set<string>();
+		return scenes.filter((s) => {
+			if (seen.has(s.id)) return false;
+			seen.add(s.id);
+			return true;
+		});
+	});
 	const pinLabel = isMac ? 'menu bar' : 'tray';
 	let saveOpen = $state(false);
 	let newSceneName = $state('');
@@ -461,8 +508,24 @@
 	let saveNameEl = $state<HTMLInputElement | null>(null);
 
 	let openMenuId = $state<string | null>(null);
-	let menuWrapEls = $state<Record<string, HTMLDivElement | null>>({});
-	let menuBtnEls = $state<Record<string, HTMLButtonElement | null>>({});
+	const menuWrapEls = new Map<string, HTMLDivElement>();
+	const menuBtnEls = new Map<string, HTMLButtonElement>();
+	function regWrap(node: HTMLDivElement, id: string) {
+		menuWrapEls.set(id, node);
+		return {
+			destroy() {
+				if (menuWrapEls.get(id) === node) menuWrapEls.delete(id);
+			}
+		};
+	}
+	function regBtn(node: HTMLButtonElement, id: string) {
+		menuBtnEls.set(id, node);
+		return {
+			destroy() {
+				if (menuBtnEls.get(id) === node) menuBtnEls.delete(id);
+			}
+		};
+	}
 
 	let renamingId = $state<string | null>(null);
 	let renameDraft = $state('');
@@ -474,7 +537,8 @@
 	let importError = $state<string | null>(null);
 	let importFileEl = $state<HTMLInputElement | null>(null);
 
-	let sceneNotice = $state<{ warn: boolean; text: string } | null>(null);
+	let lastDeletedScene = $state<{ scene: LightingScene; index: number } | null>(null);
+	let sceneNotice = $state<{ warn: boolean; text: string; canUndoDelete?: boolean } | null>(null);
 
 	const sceneSwatch = (scene: LightingScene): string | null =>
 		scene.effect.kind === 'studio' ? null : swatchFor(scene.effect);
@@ -482,7 +546,7 @@
 	function closeSceneMenu(restoreFocus = false) {
 		const id = openMenuId;
 		openMenuId = null;
-		if (restoreFocus && id) menuBtnEls[id]?.focus();
+		if (restoreFocus && id) menuBtnEls.get(id)?.focus();
 	}
 
 	function openSaveForm() {
@@ -498,7 +562,11 @@
 
 	function submitSaveScene(e: SubmitEvent) {
 		e.preventDefault();
-		const name = newSceneName.trim().slice(0, MAX_SCENE_NAME_LEN);
+		if (scenes.length >= MAX_SCENES) {
+			saveSceneError = `Maximum of ${MAX_SCENES} scenes reached. Delete one first.`;
+			return;
+		}
+		const name = truncateCodePoints(newSceneName.trim(), MAX_SCENE_NAME_LEN);
 		if (!name) {
 			saveSceneError = 'Enter a name for this scene.';
 			saveNameEl?.focus();
@@ -517,6 +585,7 @@
 		newSceneName = '';
 		newScenePinned = false;
 		saveSceneError = null;
+		lastDeletedScene = null;
 		sceneNotice = { warn: false, text: `Saved scene “${created.name}”.` };
 	}
 
@@ -562,7 +631,7 @@
 	function submitRename(e: SubmitEvent) {
 		e.preventDefault();
 		if (!renamingId) return;
-		const nextName = renameDraft.trim().slice(0, MAX_SCENE_NAME_LEN);
+		const nextName = truncateCodePoints(renameDraft.trim(), MAX_SCENE_NAME_LEN);
 		if (!nextName) {
 			renameError = 'Scene name cannot be empty.';
 			renameInputEl?.focus();
@@ -575,8 +644,12 @@
 
 	function duplicateScene(scene: LightingScene) {
 		closeSceneMenu();
+		if (scenes.length >= MAX_SCENES) {
+			sceneNotice = { warn: true, text: `Maximum of ${MAX_SCENES} scenes reached. Delete one before duplicating.` };
+			return;
+		}
 		const suffix = ' copy';
-		const base = scene.name.slice(0, MAX_SCENE_NAME_LEN - suffix.length).trimEnd() || 'Scene';
+		const base = truncateCodePoints(scene.name, MAX_SCENE_NAME_LEN - suffix.length).trimEnd() || 'Scene';
 		const copy: LightingScene = {
 			id: makeSceneId(`${base}${suffix}`, scenes.map((s) => s.id)),
 			name: `${base}${suffix}`,
@@ -599,9 +672,31 @@
 	function deleteScene(scene: LightingScene) {
 		closeSceneMenu();
 		if (renamingId === scene.id) renamingId = null;
+		const idx = scenes.findIndex((s) => s.id === scene.id);
+		if (idx < 0) return;
+		lastDeletedScene = {
+			scene: { ...scene, effect: cloneEffect(scene.effect) },
+			index: idx
+		};
 		const next = scenes.filter((s) => s.id !== scene.id);
 		if (next.length === 0) delete config.scenes;
 		else config.scenes = next;
+		sceneNotice = { warn: false, text: `Deleted “${scene.name}”`, canUndoDelete: true };
+	}
+
+	function undoDeleteScene() {
+		if (!lastDeletedScene) return;
+		const { scene, index } = lastDeletedScene;
+		lastDeletedScene = null;
+		if (scenes.length >= MAX_SCENES) {
+			sceneNotice = { warn: true, text: `Maximum of ${MAX_SCENES} scenes reached; couldn’t restore “${scene.name}”.` };
+			return;
+		}
+		const next = [...scenes];
+		const insertAt = Math.min(Math.max(0, index), next.length);
+		next.splice(insertAt, 0, scene);
+		config.scenes = next;
+		sceneNotice = null;
 	}
 
 	function triggerDownload(filename: string, contents: string) {
@@ -649,9 +744,14 @@
 				deskIds,
 				scenes.map((s) => s.id)
 			);
+			if (scenes.length + imported.length > MAX_SCENES) {
+				importError = `Importing ${imported.length} would exceed the maximum of ${MAX_SCENES} scenes (${scenes.length} saved now).`;
+				return;
+			}
 			config.scenes = [...scenes, ...imported];
 			importOpen = false;
 			importText = '';
+			lastDeletedScene = null;
 			if (disconnectedIds.length > 0) {
 				const labels = joinWords(disconnectedIds.map(formatDeviceId));
 				const noun = imported.length === 1 ? 'scene' : 'scenes';
@@ -676,6 +776,10 @@
 		const file = input.files?.[0];
 		input.value = '';
 		if (!file) return;
+		if (file.size > MAX_IMPORT_BYTES) {
+			importError = 'Scene file is too large (maximum 2 MB).';
+			return;
+		}
 		try {
 			const text = await file.text();
 			applyImportRaw(text);
@@ -686,7 +790,7 @@
 
 	function onSceneWindowPointerdown(e: PointerEvent) {
 		if (!openMenuId) return;
-		const wrap = menuWrapEls[openMenuId];
+		const wrap = menuWrapEls.get(openMenuId);
 		if (wrap && !wrap.contains(e.target as Node)) {
 			openMenuId = null;
 		}
@@ -705,7 +809,12 @@
 	}
 </script>
 
-<svelte:window onpointerdown={onSceneWindowPointerdown} onkeydown={onSceneWindowKeydown} />
+<svelte:window
+	onpointerdown={onSceneWindowPointerdown}
+	onpointerup={() => (dragCheckpointed = false)}
+	onpointercancel={() => (dragCheckpointed = false)}
+	onkeydown={onSceneWindowKeydown}
+/>
 
 <Workspace title={pageTitle('lighting')} scope="computer" subtitle="One effect across your desk, or a different one per device. Changes apply as you make them." panelLabel="Effect settings">
 	{#snippet tools()}
@@ -820,6 +929,30 @@
 					<button type="button" class="mini-chip" onclick={handleInvertLights}>Invert</button>
 					<button type="button" class="mini-chip" disabled={!zone || !lightsOf(zone.mask).length} onclick={handleClearLights}>Clear</button>
 				</div>
+				{#if pickableDevices.length > 0}
+					<details class="pick-light-list">
+						<summary>Pick lights from a list ({zone ? lightsOf(zone.mask).length : 0} selected)</summary>
+						<div class="pick-light-groups">
+							{#each pickableDevices as d (d.id)}
+								<div class="pick-light-group">
+									<p class="pick-group-name">{name(d.id)}</p>
+									<div class="pick-light-checks">
+										{#each d.shapes as s (s.name)}
+											<label class="pick-light-check">
+												<input
+													type="checkbox"
+													checked={zone ? hasLight(zone.mask, [d.id, s.name]) : false}
+													onchange={() => toggleSingleLight([d.id, s.name])}
+												/>
+												<span>{s.name}</span>
+											</label>
+										{/each}
+									</div>
+								</div>
+							{/each}
+						</div>
+					</details>
+				{/if}
 			</div>
 		{/if}
 	{/if}
@@ -857,9 +990,9 @@
 			</div>
 		</div>
 
-		{#if scenes.length > 0}
+		{#if uniqueScenes.length > 0}
 			<div class="scene-list" role="list" aria-label="Saved scenes">
-				{#each scenes as scene (scene.id)}
+				{#each uniqueScenes as scene (scene.id)}
 					{@const active = sceneMatchesConfig(scene, config)}
 					{@const swatch = sceneSwatch(scene)}
 					{#if renamingId === scene.id}
@@ -887,7 +1020,7 @@
 							class="scene-pill-wrap"
 							class:active
 							role="listitem"
-							bind:this={menuWrapEls[scene.id]}
+							use:regWrap={scene.id}
 						>
 							<button
 								type="button"
@@ -907,7 +1040,7 @@
 								{/if}
 							</button>
 							<button
-								bind:this={menuBtnEls[scene.id]}
+								use:regBtn={scene.id}
 								type="button"
 								class="scene-menu-btn"
 								aria-label="Actions for {scene.name}"
@@ -1027,7 +1160,12 @@
 
 		{#if sceneNotice}
 			<div class="notice-banner" class:warn-banner={sceneNotice.warn} role="status" in:fade={{ duration: ms(140) }}>
-				<span>{sceneNotice.text}</span>
+				<span>
+					{sceneNotice.text}
+					{#if sceneNotice.canUndoDelete && lastDeletedScene}
+						· <button type="button" class="inline-link" onclick={undoDeleteScene}>Undo</button>
+					{/if}
+				</span>
 				<button type="button" class="banner-close" aria-label="Dismiss notice" onclick={() => (sceneNotice = null)}>
 					<X size={14} />
 				</button>
@@ -1242,6 +1380,45 @@
 	}
 	.mini-chip:disabled {
 		opacity: 0.4;
+	}
+	.pick-light-list {
+		flex: 1 1 100%;
+		padding-top: 6px;
+		border-top: var(--hair);
+		font-size: 12px;
+	}
+	.pick-light-list summary {
+		cursor: pointer;
+		color: var(--color-ink-2);
+		font-weight: 500;
+		user-select: none;
+	}
+	.pick-light-groups {
+		display: grid;
+		gap: 10px;
+		margin-top: 8px;
+		max-height: 220px;
+		overflow-y: auto;
+	}
+	.pick-light-group {
+		display: grid;
+		gap: 4px;
+	}
+	.pick-group-name {
+		margin: 0;
+		color: var(--color-ink-3);
+		font-weight: 600;
+	}
+	.pick-light-checks {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 4px 10px;
+	}
+	.pick-light-check {
+		display: inline-flex;
+		align-items: center;
+		gap: 4px;
+		color: var(--color-ink-2);
 	}
 	.override-bar {
 		display: grid;

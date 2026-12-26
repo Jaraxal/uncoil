@@ -132,6 +132,7 @@
 	const max = $derived(perf?.dpi_max ?? 30000);
 	const dpiStep = $derived(caps?.dpi_step ?? 50);
 	const isStoredDpi = $derived(caps?.dpi_storage === 'varstore');
+	const isLiveDpi = $derived(caps?.dpi_storage === 'nostore');
 	const clamp = (v: number) => Math.min(max, Math.max(min, Math.round(v)));
 	const LOG_STEPS = 1000;
 	const DPI_PRESETS = [400, 800, 1600, 3200];
@@ -206,11 +207,11 @@
 		const x = dpiX;
 		const y = dpiY;
 		const id = deviceId;
-		const stored = isStoredDpi;
+		const live = isLiveDpi;
 		const hasCaps = !!caps;
 		const lockedNow = dpiLocked;
 		clearTimeout(liveTimer);
-		if (!hasCaps || stored || !untrack(() => perf?.dpi) || lockedNow) return;
+		if (!hasCaps || !live || !untrack(() => perf?.dpi) || lockedNow) return;
 		const reqKey = `${x}x${y}`;
 		if (reqKey === lastSentDpi) return;
 		liveTimer = setTimeout(async () => {
@@ -279,7 +280,7 @@
 
 	// ---- stages -------------------------------------------------------------------------------------------
 	const stagesMax = $derived(perf?.stages_max ?? 0);
-	const canTryStage = $derived(!isStoredDpi && !!perf?.dpi);
+	const canTryStage = $derived(isLiveDpi && !!perf?.dpi);
 	const valid = (v: number) => Number.isFinite(v) && v >= min && v <= max;
 	const stagesValid = $derived(stages.length > 0 && stages.every((s) => valid(s.x) && valid(s.y)));
 	const stagesDirty = $derived(!!perf?.stages && (active !== perf.stages.active || JSON.stringify(stages) !== JSON.stringify(perf.stages.list)));
@@ -309,6 +310,7 @@
 	}
 	function tryStage(s: Dpi) {
 		if (!canTryStage || !valid(s.x) || !valid(s.y)) return;
+		lastSentDpi = '';
 		dpiX = s.x;
 		dpiY = s.y;
 		dpiLinked = s.x === s.y;
@@ -448,10 +450,10 @@
 			: undefined
 	);
 	const scrollSummary = $derived(scroll && scrollDirty ? `Scroll wheel · ${scrollText(scrollChanges)}` : undefined);
-	const hasLiveDpi = $derived(!!perf?.dpi && !isStoredDpi);
+	const hasLiveDpi = $derived(!!perf?.dpi && isLiveDpi);
 	const hasStoredControls = $derived((!!perf?.dpi && isStoredDpi) || (!!perf?.stages && stagesMax > 0) || pollOptions.length > 0 || hasScroll);
 	const isMixedScope = $derived(hasLiveDpi && hasStoredControls);
-	const pageScope = $derived<'session' | 'device' | undefined>(!perf && !scroll ? undefined : isMixedScope ? undefined : hasLiveDpi ? 'session' : 'device');
+	const pageScope = $derived<'session' | 'device' | undefined>(!perf && !scroll ? undefined : isMixedScope ? undefined : hasLiveDpi ? 'session' : isStoredDpi || hasStoredControls ? 'device' : undefined);
 </script>
 
 {#if !pipe.loaded}
@@ -633,7 +635,7 @@
 												<button
 													type="button"
 													class="try-btn"
-													aria-label="Try stage {i + 1} ({fmt(s)} DPI)"
+													aria-label={valid(s.x) && valid(s.y) ? `Try stage ${i + 1} (${fmt(s)} DPI)` : `Try stage ${i + 1}`}
 													title="Try this stage live without saving"
 													disabled={dpiLocked || stagesBusy || !valid(s.x) || !valid(s.y)}
 													onclick={() => tryStage(s)}

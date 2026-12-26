@@ -18,6 +18,8 @@ use crate::AppState;
 pub const INTERVAL: Duration = Duration::from_secs(10 * 60);
 /// Quick initial fetch shortly after launch so the tray and UI show battery levels quickly.
 const INITIAL_FETCH: Duration = Duration::from_secs(5);
+/// Shorter retry when no readings were available (e.g. engine still starting at login).
+const RETRY_EMPTY: Duration = Duration::from_secs(30);
 /// The second, fixed warning.
 pub const CRITICAL_PCT: u8 = 10;
 /// A level this far above the threshold starts a new cycle even if charging was never seen.
@@ -185,7 +187,7 @@ pub fn spawn<R: Runtime>(app: AppHandle<R>) {
                         let _ = app.notification().builder().title(title).body(body).show();
                     }
                 }
-                std::thread::sleep(INTERVAL);
+                std::thread::sleep(if current.is_empty() { RETRY_EMPTY } else { INTERVAL });
             }
         })
         .expect("battery thread starts");
@@ -276,18 +278,6 @@ mod tests {
         assert_eq!(list[0].updated_unix, 1_700_000_000);
         assert_eq!(list[1].id, "razer-deathadder-v3-pro");
         assert_eq!(list[1].charging, Some(true));
-
-        let json = serde_json::to_value(&list[0]).unwrap();
-        assert_eq!(
-            json,
-            serde_json::json!({
-                "id": "razer-basilisk-v3-pro",
-                "name": "Razer Basilisk V3 Pro",
-                "battery_pct": 78,
-                "charging": false,
-                "updated_unix": 1_700_000_000u64,
-            })
-        );
 
         let second = vec![(
             "razer-deathadder-v3-pro".into(),

@@ -88,7 +88,7 @@ const CODE_TO_MOD: Record<string, string> = {
 	MetaRight: 'rwin'
 };
 
-const CODE_TO_USAGE: Record<string, string> = {
+export const CODE_TO_USAGE: Record<string, string> = {
 	Enter: 'ENTER',
 	Escape: 'ESCAPE',
 	Backspace: 'BACKSPACE',
@@ -173,9 +173,8 @@ export interface SpecialAction {
 
 export const SPECIAL_ACTIONS: SpecialAction[] = [
 	{ spec: 'dpi 6', label: 'Next DPI stage', short: 'DPI+', feature: 'dpi', aliases: ['dpi', 'next dpi', 'dpi up', 'dpi stage', 'sensitivity'] },
-	{ spec: 'dpi 7', label: 'Previous DPI stage', short: 'DPI−', feature: 'dpi', aliases: ['dpi', 'prev dpi', 'previous dpi', 'dpi down', 'dpi stage', 'sensitivity'] },
 	{ spec: 'dpi 5 1 144 1 144', label: 'DPI clutch (400 DPI)', short: 'Clutch', feature: 'dpi', aliases: ['dpi', 'clutch', 'sniper', 'slow aim', '400'] },
-	{ spec: 'profile 4', label: 'Next profile', short: 'Prof', feature: 'profiles', aliases: ['profile', 'next profile', 'cycle profile', 'switch profile'] },
+	{ spec: 'profile 4', label: 'Next profile', short: 'Prof', feature: 'profiles', mouseOnly: true, aliases: ['profile', 'next profile', 'cycle profile', 'switch profile'] },
 	{ spec: 'shortcut 1', label: 'Scroll wheel mode', short: 'Scroll', feature: 'scroll', mouseOnly: true, aliases: ['scroll', 'scroll mode', 'wheel mode', 'free spin', 'tactile'] }
 ];
 

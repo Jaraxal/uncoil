@@ -288,7 +288,7 @@
 			const dist = Math.hypot(e.clientX - m.startClientX, e.clientY - m.startClientY);
 			if (dist < 4) {
 				const h = hitAt(e);
-				onmarquee?.(h && h.shape ? [[h.device, h.shape]] : [], mode);
+				if (h && h.shape) onmarquee?.([[h.device, h.shape]], mode);
 			} else {
 				const pt = toDeskCoords(e.clientX, e.clientY);
 				onmarquee?.(shapesInRect(desk, { x0: m.x0, y0: m.y0, x1: pt?.x ?? m.x1, y1: pt?.y ?? m.y1 }), mode);

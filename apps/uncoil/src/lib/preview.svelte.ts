@@ -67,7 +67,8 @@ export function createPreview(getConfig: () => Config) {
 		let json = '';
 		let cfg: Config | null = null;
 		const current = (): Config => {
-			const j = JSON.stringify(getConfig());
+			const raw = getConfig();
+			const j = JSON.stringify({ ...raw, scenes: undefined });
 			if (j !== json || !cfg) {
 				json = j;
 				cfg = JSON.parse(j) as Config;

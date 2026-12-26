@@ -181,7 +181,61 @@ impl Default for Config {
     }
 }
 
+fn effect_is_finite(effect: &Effect) -> bool {
+    match effect {
+        Effect::Wave { angle_deg, period_s, wavelength, .. } => {
+            angle_deg.is_finite() && period_s.is_finite() && wavelength.is_finite()
+        }
+        Effect::Spectrum { period_s } => period_s.is_finite(),
+        Effect::Static { .. } | Effect::Off => true,
+        Effect::Breathing { period_s, .. } => period_s.is_finite(),
+        Effect::Starlight { density, twinkle_s, .. } => density.is_finite() && twinkle_s.is_finite(),
+        Effect::Fire { speed, height } => speed.is_finite() && height.is_finite(),
+        Effect::Wheel { period_s, center, .. } => {
+            period_s.is_finite() && center.is_none_or(|[x, y]| x.is_finite() && y.is_finite())
+        }
+        Effect::Reactive { fade_s, .. } => fade_s.is_finite(),
+        Effect::Ripple { speed, width, fade_s, .. } => speed.is_finite() && width.is_finite() && fade_s.is_finite(),
+        Effect::AudioMeter { sensitivity, .. } => sensitivity.is_finite(),
+        Effect::Studio { layers } => layers.iter().all(|l| l.opacity.is_finite() && effect_is_finite(&l.effect)),
+    }
+}
+
 impl Config {
+    /// Reject NaN/Infinity `f32` values so `config.json` is never written with `null` where a float is expected.
+    pub fn validate_finite(&self) -> Result<(), String> {
+        if !self.brightness.is_finite() || !self.saturation.is_finite() {
+            return Err("brightness and saturation must be finite numbers".into());
+        }
+        if !self.display.dim_level.is_finite() || !self.display.fade_s.is_finite() {
+            return Err("display settings must be finite numbers".into());
+        }
+        if self.desk.values().any(|p| !p.x.is_finite() || !p.y.is_finite()) {
+            return Err("desk positions must be finite numbers".into());
+        }
+        if !effect_is_finite(&self.effect) {
+            return Err("effect parameters must be finite numbers".into());
+        }
+        for s in &self.scenes {
+            if !s.brightness.is_finite() || !s.saturation.is_finite() || !effect_is_finite(&s.effect) {
+                return Err(format!("scene {:?} contains a non-finite number", s.name));
+            }
+        }
+        Ok(())
+    }
+
+    /// True when every runtime setting matches (ignoring saved `scenes` metadata).
+    pub fn runtime_eq(&self, other: &Config) -> bool {
+        self.effect == other.effect
+            && self.brightness == other.brightness
+            && self.saturation == other.saturation
+            && self.fps == other.fps
+            && self.display == other.display
+            && self.desk == other.desk
+            && self.openrgb_hardware_rainbow == other.openrgb_hardware_rainbow
+            && self.openrgb == other.openrgb
+    }
+
     /// What uncoil does with OpenRGB: `openrgb.mode`, else the older `openrgb_hardware_rainbow` switch.
     pub fn openrgb_mode(&self) -> OpenRgbMode {
         match self.openrgb.mode {
@@ -287,6 +341,7 @@ impl Config {
     }
 
     pub fn save(&self) -> std::io::Result<()> {
+        self.validate_finite().map_err(|msg| std::io::Error::new(std::io::ErrorKind::InvalidInput, msg))?;
         std::fs::create_dir_all(Self::dir())?;
         let tmp = Self::path().with_extension("json.tmp");
         std::fs::write(&tmp, serde_json::to_string_pretty(self).expect("config serialises"))?;
@@ -496,5 +551,33 @@ mod tests {
         let serialized = serde_json::to_string(&parsed).unwrap();
         let reparsed: Config = serde_json::from_str(&serialized).unwrap();
         assert_eq!(reparsed, parsed);
+    }
+
+    #[test]
+    fn save_rejects_nonfinite_floats_and_runtime_eq_ignores_scenes() {
+        let mut bad = Config::default();
+        bad.scenes.push(LightingScene {
+            id: "bad-1".into(),
+            name: "Bad".into(),
+            effect: Effect::Spectrum { period_s: f32::INFINITY },
+            brightness: 1.0,
+            saturation: 1.0,
+            pinned_to_tray: false,
+        });
+        assert!(bad.validate_finite().is_err());
+
+        let mut with_scene = Config::default();
+        with_scene.scenes.push(LightingScene {
+            id: "ok-1".into(),
+            name: "Ok".into(),
+            effect: Effect::Off,
+            brightness: 0.5,
+            saturation: 1.0,
+            pinned_to_tray: true,
+        });
+        assert!(Config::default().runtime_eq(&with_scene));
+        let mut diff_fps = with_scene.clone();
+        diff_fps.fps = 60;
+        assert!(!Config::default().runtime_eq(&diff_fps));
     }
 }

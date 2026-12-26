@@ -239,6 +239,16 @@ export function resetConfigBaseline(config: Config | null, options: { clearHisto
 	if (options.clearHistory !== false) clearConfigHistory();
 }
 
+const stripScenes = (json: string): string => {
+	if (!json) return '';
+	try {
+		const parsed = JSON.parse(json) as Config;
+		return JSON.stringify({ ...parsed, scenes: undefined });
+	} catch {
+		return json;
+	}
+};
+
 function drainSaves(force = false): Promise<boolean> {
 	if (activeSave) return activeSave;
 	activeSave = (async () => {
@@ -252,12 +262,13 @@ function drainSaves(force = false): Promise<boolean> {
 				saveState.pending = !!debouncedConfig;
 				continue;
 			}
+			const prevSavedJson = saveState.savedJson;
 			lastAttemptedConfig = cfg;
 			saveState.saving = true;
 			saveState.status = 'saving';
 			try {
 				await saveConfig(cfg, force);
-				clearHwEffects();
+				if (stripScenes(json) !== stripScenes(prevSavedJson)) clearHwEffects();
 				force = false;
 				saveState.savedJson = json;
 				app.saveError = null;
@@ -332,7 +343,6 @@ export async function reloadConfig(options: { onlyIfClean?: boolean } = {}): Pro
 
 /** Persist the config ~300 ms after the last change; the daemon hot-reloads the file. */
 export function scheduleSave(config: Config) {
-	editGeneration++;
 	const snap = snapshotConfig(config);
 	const json = JSON.stringify(snap);
 	if (json === saveState.savedJson && !saveState.saving && !app.saveError && !app.saveConflict) {
@@ -342,6 +352,7 @@ export function scheduleSave(config: Config) {
 		saveState.pending = !!writeQueueConfig;
 		return;
 	}
+	editGeneration++;
 	debouncedConfig = snap;
 	debouncedJson = json;
 	saveState.pending = true;
