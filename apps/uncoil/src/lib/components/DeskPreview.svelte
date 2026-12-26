@@ -11,7 +11,7 @@
 	// The desk to scale, lit with live colours from the real effect engine, each device drawn from above in
 	// its real black finish: the mat with its lit edge, the keyboard's caps and side underglow, the mouse's
 	// wheel, logo and strip, and the PC's OpenRGB devices together as one PC, its parts where they sit inside.
-	// Away devices are dimmed. It is a canvas: the wheel zooms, dragging empty space pans, and with Arrange on
+	// Away devices are dimmed. It is a canvas: Ctrl/Cmd+wheel (or pinch) zooms, dragging empty space pans, and with Arrange on
 	// (when `onmove` is given) dragging a device moves it, so the effects cross the desk the way it really is.
 	import { tick, untrack } from 'svelte';
 	import { Maximize, Minus, Move, Plus, RotateCcw } from '@lucide/svelte';
@@ -24,8 +24,10 @@
 	import { boardExtent } from '#lib/art/keyboards.ts';
 	import { isPc, snap } from '#lib/desk.ts';
 	import { pcParts } from '#lib/pc.ts';
-	import { app } from '#lib/state.svelte.ts';
+	import { app, recordConfigChange } from '#lib/state.svelte.ts';
 	import type { DeskDevice } from '#lib/types.ts';
+
+	const isMac = typeof navigator !== 'undefined' && /Mac/i.test(navigator.userAgent);
 
 	interface Props {
 		desk: DeskDevice[];
@@ -140,6 +142,7 @@
 		const el = fitEl;
 		if (!el) return;
 		const wheel = (e: WheelEvent) => {
+			if (!e.ctrlKey && !e.metaKey) return;
 			e.preventDefault();
 			zoomAt(e.clientX, e.clientY, zoom * Math.exp(-e.deltaY * (e.deltaMode === 1 ? 0.05 : 0.0015)));
 		};
@@ -272,6 +275,12 @@
 		e.preventDefault();
 		onmove?.(it.ids, d[0], d[1]);
 	}
+	function handleReset() {
+		if (app.config && Object.keys(app.config.desk ?? {}).length > 0) {
+			recordConfigChange();
+		}
+		onreset?.();
+	}
 	const shiftOf = (id: string) => (drag && drag.ids.includes(id) ? `calc(var(--u) * ${drag.dx}) calc(var(--u) * ${drag.dy})` : undefined);
 	const pcShift = $derived(drag?.key === 'pc' ? `calc(var(--u) * ${drag.dx}) calc(var(--u) * ${drag.dy})` : undefined);
 
@@ -393,12 +402,12 @@
 					<Move size={14} />{arranging ? 'Done' : 'Arrange'}
 				</button>
 				{#if arranging && onreset}
-					<button type="button" class="tool" onclick={onreset} title="Put every device back where uncoil places it"><RotateCcw size={14} />Reset</button>
+					<button type="button" class="tool" onclick={handleReset} title="Put every device back where uncoil places it"><RotateCcw size={14} />Reset arrangement</button>
 				{/if}
 			{/if}
-			<button type="button" class="tool icon" onclick={() => zoomBy(1 / 1.25)} aria-label="Zoom out" disabled={zoom <= 0.5}><Minus size={14} /></button>
+			<button type="button" class="tool icon" onclick={() => zoomBy(1 / 1.25)} aria-label="Zoom out" title={isMac ? 'Zoom out (⌘+scroll or pinch)' : 'Zoom out (Ctrl+scroll)'} disabled={zoom <= 0.5}><Minus size={14} /></button>
 			<span class="zoom" aria-live="polite">{Math.round(zoom * 100)}%</span>
-			<button type="button" class="tool icon" onclick={() => zoomBy(1.25)} aria-label="Zoom in" disabled={zoom >= 6}><Plus size={14} /></button>
+			<button type="button" class="tool icon" onclick={() => zoomBy(1.25)} aria-label="Zoom in" title={isMac ? 'Zoom in (⌘+scroll or pinch)' : 'Zoom in (Ctrl+scroll)'} disabled={zoom >= 6}><Plus size={14} /></button>
 			<button type="button" class="tool icon" onclick={fit} aria-label="Fit the desk" title="Fit the desk (or double-click empty space)" disabled={fitted}><Maximize size={14} /></button>
 		</div>
 		{#if arranging}

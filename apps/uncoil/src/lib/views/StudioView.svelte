@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { fade } from 'svelte/transition';
-	import { ArrowDown, ArrowUp, Eye, EyeOff, Pause, Play, Plus, Trash2, Paintbrush } from '@lucide/svelte';
+	import { ArrowDown, ArrowUp, Eye, EyeOff, Paintbrush, Pause, Play, Plus, Redo2, Trash2, Undo2 } from '@lucide/svelte';
 	import { ms } from '#lib/motion.ts';
 	import Workspace from '#lib/components/Workspace.svelte';
 	import { pageTitle } from '#lib/pages.ts';
@@ -12,27 +12,86 @@
 	import Slider from '#lib/components/Slider.svelte';
 	import { EFFECTS, effectInfo, swatchFor, type LayerKind } from '#lib/effects.ts';
 	import { createPreview } from '#lib/preview.svelte.ts';
+	import { moveOnDesk, resetDesk } from '#lib/desk.ts';
+	import {
+		app,
+		canRedo,
+		canUndo,
+		installConfigUndoShortcuts,
+		installFlushOnUnload,
+		recordConfigChange,
+		redoConfig,
+		undoConfig
+	} from '#lib/state.svelte.ts';
+	import { createEditableEffect, disconnectedDeviceLabel } from '#lib/zones.svelte.ts';
 	import { allLightsOf, coverage as coverageOf, hasLight, lightsOf, markedOf, paint } from '#lib/masks.ts';
 	import type { Config, LayerEffect, Mask, StudioEffect, StudioLayer } from '#lib/types.ts';
 
 	let { config }: { config: Config } = $props();
+	const isMac = typeof navigator !== 'undefined' && /Mac/i.test(navigator.userAgent);
 
 	const preview = createPreview(() => config);
-	onMount(() => preview.start());
+	onMount(() => {
+		const stopPreview = preview.start();
+		const stopShortcuts = installConfigUndoShortcuts();
+		const stopUnload = installFlushOnUnload();
+		return () => {
+			stopPreview();
+			stopShortcuts();
+			stopUnload();
+		};
+	});
+
+	// Ephemeral UI identity per layer object (never adds serialized fields to StudioLayer).
+	const layerKeys = new WeakMap<StudioLayer, string>();
+	let nextLayerKey = 1;
+	function layerKey(l: StudioLayer): string {
+		let k = layerKeys.get(l);
+		if (!k) {
+			k = `layer-${nextLayerKey++}`;
+			layerKeys.set(l, k);
+		}
+		return k;
+	}
 
 	const studio = $derived(config.effect.kind === 'studio' ? (config.effect as StudioEffect) : null);
-	let selected = $state(0);
-	const layer = $derived(studio?.layers[selected] ?? null);
+	let selectedKey = $state<string | null>(null);
+	let lastSelectedIndex = 0;
+
+	const selectedIndex = $derived.by(() => {
+		if (!studio || studio.layers.length === 0) return -1;
+		if (selectedKey) {
+			const idx = studio.layers.findIndex((l) => layerKey(l) === selectedKey);
+			if (idx !== -1) return idx;
+		}
+		return Math.max(0, Math.min(lastSelectedIndex, studio.layers.length - 1));
+	});
+	const layer = $derived(studio && selectedIndex >= 0 ? studio.layers[selectedIndex] : null);
+	const activeLayerKey = $derived(layer ? layerKey(layer) : null);
+
+	$effect(() => {
+		if (!layer || selectedIndex < 0) return;
+		lastSelectedIndex = selectedIndex;
+		const key = layerKey(layer);
+		if (selectedKey !== key) selectedKey = key;
+	});
 
 	function begin(fromCurrent: boolean) {
-		const base: LayerEffect = fromCurrent && config.effect.kind !== 'studio' ? ($state.snapshot(config.effect) as LayerEffect) : { kind: 'off' };
-		config.effect = { kind: 'studio', layers: [{ name: fromCurrent ? (effectInfo(base.kind)?.label ?? 'Base') : 'Base', enabled: true, opacity: 1, effect: base, mask: { kind: 'all' } }] };
-		selected = 0;
+		recordConfigChange();
+		const base: LayerEffect =
+			fromCurrent && config.effect.kind !== 'studio' ? (structuredClone($state.snapshot(config.effect)) as LayerEffect) : { kind: 'off' };
+		config.effect = {
+			kind: 'studio',
+			layers: [{ name: fromCurrent ? (effectInfo(base.kind)?.label ?? 'Base') : 'Base', enabled: true, opacity: 1, effect: base, mask: { kind: 'all' } }]
+		};
+		selectedKey = layerKey(config.effect.layers[0]);
+		lastSelectedIndex = 0;
 	}
 
 	let adding = $state(false);
 	function addLayer(kind: LayerKind, painted = false) {
 		if (!studio) return;
+		recordConfigChange();
 		const l: StudioLayer = {
 			name: painted ? 'Painted lights' : (effectInfo(kind)?.label ?? 'Layer'),
 			enabled: true,
@@ -41,25 +100,47 @@
 			mask: painted ? { kind: 'lights', lights: [] } : { kind: 'all' }
 		};
 		studio.layers.push(l);
-		selected = studio.layers.length - 1;
+		// Read back the reactive proxy stored in `studio.layers` so the WeakMap key matches.
+		const addedIdx = studio.layers.length - 1;
+		selectedKey = layerKey(studio.layers[addedIdx]);
+		lastSelectedIndex = addedIdx;
 		adding = false;
 	}
 	function move(i: number, d: -1 | 1) {
 		if (!studio) return;
 		const j = i + d;
 		if (j < 0 || j >= studio.layers.length) return;
+		recordConfigChange();
 		const [l] = studio.layers.splice(i, 1);
 		studio.layers.splice(j, 0, l);
-		selected = j;
+		// Keep `selectedKey` untouched so moving any layer preserves the selected layer.
 	}
 	function remove(i: number) {
 		if (!studio || studio.layers.length <= 1) return;
+		recordConfigChange();
+		const deletingSelected = layerKey(studio.layers[i]) === selectedKey;
 		studio.layers.splice(i, 1);
-		selected = Math.max(0, Math.min(selected, studio.layers.length - 1));
+		if (deletingSelected) {
+			const nextIdx = Math.max(0, Math.min(i, studio.layers.length - 1));
+			selectedKey = layerKey(studio.layers[nextIdx]);
+			lastSelectedIndex = nextIdx;
+		}
 	}
 
-	// ---- masks -------------------------------------------------------------------------------------
-	const deviceName = (id: string) => { const n = preview.state.desk.find((d) => d.id === id)?.name; return n ? shortName(n) : id; };
+	// ---- device names & masks ----------------------------------------------------------------------
+	const PC = 'openrgb:';
+	const liveIds = $derived(new Set(app.status?.devices.map((d) => d.id) ?? []));
+	const away = $derived(new Set(app.status ? preview.state.desk.filter((d) => !liveIds.has(d.id) && !d.id.startsWith(PC)).map((d) => d.id) : []));
+
+	const deviceName = (id: string) => {
+		const deskDev = preview.state.desk.find((d) => d.id === id);
+		if (deskDev) return away.has(id) ? `${shortName(deskDev.name)} (disconnected)` : shortName(deskDev.name);
+		const liveDev = app.status?.devices.find((d) => d.id === id);
+		if (liveDev) return shortName(liveDev.name);
+		const pcDev = app.status?.openrgb?.devices.find((d) => d.id === id);
+		if (pcDev) return shortName(pcDev.name);
+		return disconnectedDeviceLabel(id);
+	};
 	const coverage = (m: Mask) => coverageOf(m, deviceName);
 	/** The Covers choice: older single-device key masks show as Lights. */
 	type Covers = 'all' | 'devices' | 'lights';
@@ -67,11 +148,13 @@
 	const coversOf = (m: Mask): Covers => (picking(m) ? 'lights' : (m.kind as Covers));
 	function setMaskKind(k: Covers) {
 		if (!layer || coversOf(layer.mask) === k) return;
+		recordConfigChange();
 		const kb = preview.state.desk.find((d) => d.kind === 'keyboard') ?? preview.state.desk[0];
 		layer.mask = k === 'all' ? { kind: 'all' } : k === 'devices' ? { kind: 'devices', ids: kb ? [kb.id] : [] } : { kind: 'lights', lights: [] };
 	}
 	function toggleDevice(id: string) {
 		if (layer?.mask.kind !== 'devices') return;
+		recordConfigChange();
 		const ids = layer.mask.ids;
 		layer.mask.ids = ids.includes(id) ? ids.filter((x) => x !== id) : [...ids, id];
 	}
@@ -79,7 +162,10 @@
 	let paintAdds = true;
 	function pick(h: Hit, phase: 'start' | 'move') {
 		if (!layer || !picking(layer.mask)) return;
-		if (phase === 'start') paintAdds = !hasLight(layer.mask, [h.device, h.shape]);
+		if (phase === 'start') {
+			recordConfigChange('studio:paint');
+			paintAdds = !hasLight(layer.mask, [h.device, h.shape]);
+		}
 		layer.mask = paint(layer.mask, [h.device, h.shape], paintAdds);
 	}
 	const marked = $derived(layer && picking(layer.mask) ? markedOf(layer.mask) : undefined);
@@ -88,21 +174,59 @@
 		if (!layer || !picking(layer.mask)) return;
 		const have = lightsOf(layer.mask);
 		const add = allLightsOf(preview.state.desk, [id]).filter(([d, sh]) => !have.some(([d2, s2]) => d === d2 && sh === s2));
+		if (add.length === 0) return;
+		recordConfigChange();
 		layer.mask = { kind: 'lights', lights: [...have, ...add] };
 	}
+	function clearLights() {
+		if (!layer || !picking(layer.mask) || !lightsOf(layer.mask).length) return;
+		recordConfigChange();
+		layer.mask = { kind: 'lights', lights: [] };
+	}
+
+	const effectPropGroup = (prop: string) =>
+		prop === 'palette' || prop === 'color' ? 'color' : prop === 'background' || prop === 'background_color' ? 'background' : prop;
+
+	const editableLayerEffect = createEditableEffect(
+		() => layer?.effect ?? null,
+		() => layer?.effect ?? null,
+		(prop) => {
+			if (!activeLayerKey) return;
+			recordConfigChange(`studio:effect:${activeLayerKey}:${effectPropGroup(prop)}`);
+		}
+	);
 
 	function setEffectKind(kind: LayerKind) {
 		if (!layer || layer.effect.kind === kind) return;
+		recordConfigChange();
 		const wasDefaultName = layer.name === effectInfo(layer.effect.kind)?.label;
 		layer.effect = effectInfo(kind)!.make();
 		if (wasDefaultName) layer.name = effectInfo(kind)!.label;
 	}
-	const displayOrder = $derived(studio ? studio.layers.map((l, i) => ({ l, i })).reverse() : []);
+	function handleMove(ids: string[], dx: number, dy: number) {
+		if (!dx && !dy) return;
+		recordConfigChange(`desk-move:${ids.join(',')}`);
+		moveOnDesk(config, preview.state.desk, ids, dx, dy);
+	}
+	function handleResetArrangement() {
+		if (!Object.keys(config.desk ?? {}).length) return;
+		recordConfigChange();
+		resetDesk(config);
+	}
+	const displayOrder = $derived(studio ? studio.layers.map((l, i) => ({ l, i, key: layerKey(l) })).reverse() : []);
 </script>
 
 <Workspace title={pageTitle('studio')} subtitle="Stack effects in layers. Each layer can cover the whole desk, some devices, or lights you pick." panelLabel="Layer settings">
 	{#snippet tools()}
 		{#if picking(layer?.mask)}<span class="hint">Click or drag on the desk to pick lights</span>{/if}
+		<div class="history-tools" role="group" aria-label="Edit history">
+			<button class="btn-quiet history-btn" type="button" disabled={!canUndo()} title={isMac ? 'Undo (⌘Z)' : 'Undo (Ctrl+Z)'} onclick={() => undoConfig()}>
+				<Undo2 size={14} />Undo
+			</button>
+			<button class="btn-quiet history-btn" type="button" disabled={!canRedo()} title={isMac ? 'Redo (⇧⌘Z)' : 'Redo (Ctrl+Shift+Z)'} onclick={() => redoConfig()}>
+				<Redo2 size={14} />Redo
+			</button>
+		</div>
 		<button class="btn-quiet" type="button" aria-pressed={preview.state.paused} onclick={() => (preview.state.paused = !preview.state.paused)}>
 			{#if preview.state.paused}<Play size={14} />Play preview{:else}<Pause size={14} />Pause preview{/if}
 		</button>
@@ -112,9 +236,12 @@
 		<DeskPreview
 			desk={preview.state.desk}
 			colors={preview.state.colors}
+			{away}
 			{marked}
 			onpick={picking(layer?.mask) ? pick : preview.needs('keys') ? (h, phase) => phase === 'start' && preview.press(h.x, h.y) : undefined}
 			pickLabel={picking(layer?.mask) ? 'Your desk. Click or drag to pick lights for this layer.' : 'Your desk. Click a key to preview a key press.'}
+			onmove={handleMove}
+			onreset={handleResetArrangement}
 		/>
 	</div>
 
@@ -146,14 +273,30 @@
 				</div>
 			{/if}
 			<ul>
-				{#each displayOrder as { l, i } (i)}
-					<li class:sel={i === selected} class:off={!l.enabled}>
-						<button type="button" class="pick" aria-pressed={i === selected} onclick={() => (selected = i)}>
+				{#each displayOrder as { l, i, key } (key)}
+					<li class:sel={key === activeLayerKey} class:off={!l.enabled}>
+						<button
+							type="button"
+							class="pick"
+							aria-pressed={key === activeLayerKey}
+							onclick={() => {
+								selectedKey = key;
+								lastSelectedIndex = i;
+							}}
+						>
 							<span class="mini" style:background={swatchFor(l.effect)}></span>
 							<span class="lname">{l.name}</span>
 							<span class="lcov">{coverage(l.mask)}{l.opacity < 1 ? ` · ${Math.round(l.opacity * 100)}%` : ''}</span>
 						</button>
-						<button type="button" class="ib" aria-label={l.enabled ? `Hide ${l.name}` : `Show ${l.name}`} onclick={() => (l.enabled = !l.enabled)}>
+						<button
+							type="button"
+							class="ib"
+							aria-label={l.enabled ? `Hide ${l.name}` : `Show ${l.name}`}
+							onclick={() => {
+								recordConfigChange();
+								l.enabled = !l.enabled;
+							}}
+						>
 							{#if l.enabled}<Eye size={15} />{:else}<EyeOff size={15} />{/if}
 						</button>
 						<button type="button" class="ib" aria-label="Move {l.name} up" disabled={i === studio.layers.length - 1} onclick={() => move(i, 1)}><ArrowUp size={15} /></button>
@@ -166,10 +309,22 @@
 	{/if}
 
 	{#snippet panel()}
-		{#if layer}
-			{#key selected}
+		{#if layer && activeLayerKey}
+			{#key activeLayerKey}
 				<div class="settings" in:fade={{ duration: ms(140) }}>
-					<label class="field"><span class="label">Layer name</span><input class="input" bind:value={layer.name} /></label>
+					<label class="field">
+						<span class="label">Layer name</span>
+						<input
+							class="input"
+							value={layer.name}
+							oninput={(e) => {
+								const next = e.currentTarget.value;
+								if (next === layer.name) return;
+								recordConfigChange(`studio:name:${activeLayerKey}`);
+								layer.name = next;
+							}}
+						/>
+					</label>
 
 					<div class="field">
 						<span class="label">Covers</span>
@@ -185,12 +340,16 @@
 						/>
 						{#if layer.mask.kind === 'devices'}
 							{@const ids = layer.mask.ids}
-							{#if preview.state.desk.length === 0}
+							{@const disconnectedIds = ids.filter((id) => !preview.state.desk.some((d) => d.id === id))}
+							{#if preview.state.desk.length === 0 && disconnectedIds.length === 0}
 								<p class="note">No devices detected yet.</p>
 							{:else}
 								<div class="devs">
 									{#each preview.state.desk as d (d.id)}
 										<label class="dev"><input type="checkbox" checked={ids.includes(d.id)} onchange={() => toggleDevice(d.id)} />{deviceName(d.id)}</label>
+									{/each}
+									{#each disconnectedIds as id (id)}
+										<label class="dev disconnected"><input type="checkbox" checked onchange={() => toggleDevice(id)} />{deviceName(id)}</label>
 									{/each}
 								</div>
 							{/if}
@@ -203,13 +362,24 @@
 									{#each preview.state.desk as d (d.id)}
 										<button type="button" class="btn-quiet" onclick={() => selectDevice(d.id)}>All of {deviceName(d.id)}</button>
 									{/each}
-									<button type="button" class="btn-quiet" disabled={!lightsOf(layer.mask).length} onclick={() => layer && (layer.mask = { kind: 'lights', lights: [] })}>Clear</button>
+									<button type="button" class="btn-quiet" disabled={!lightsOf(layer.mask).length} onclick={clearLights}>Clear</button>
 								</div>
 							{/if}
 						{/if}
 					</div>
 
-					<Slider label="Opacity" min={0} max={100} bind:value={() => Math.round(layer.opacity * 100), (v) => (layer.opacity = v / 100)} format={(v) => `${Math.round(v)}%`} />
+					<Slider
+						label="Opacity"
+						min={0}
+						max={100}
+						bind:value={() => Math.round(layer.opacity * 100), (v) => {
+							const next = v / 100;
+							if (next === layer.opacity) return;
+							recordConfigChange(`studio:opacity:${activeLayerKey}`);
+							layer.opacity = next;
+						}}
+						format={(v) => `${Math.round(v)}%`}
+					/>
 
 					<div class="divider"></div>
 					<label class="field">
@@ -218,7 +388,7 @@
 							{#each EFFECTS as e (e.kind)}<option value={e.kind}>{e.label}</option>{/each}
 						</select>
 					</label>
-					<EffectSettings effect={layer.effect} />
+					<EffectSettings effect={editableLayerEffect} />
 				</div>
 			{/key}
 		{:else}
@@ -235,6 +405,15 @@
 	}
 	.hint {
 		color: var(--color-ink-3);
+		font-size: 12px;
+	}
+	.history-tools {
+		display: inline-flex;
+		align-items: center;
+		gap: 4px;
+	}
+	.history-btn {
+		padding: 0 10px;
 		font-size: 12px;
 	}
 	.empty {
@@ -382,6 +561,9 @@
 		display: flex;
 		align-items: center;
 		gap: 8px;
+	}
+	.dev.disconnected {
+		color: var(--color-ink-3);
 	}
 	.dev input {
 		accent-color: var(--color-ink);
