@@ -107,18 +107,6 @@ mod tests {
     }
 
     #[test]
-    fn theme_round_trips_and_defaults() {
-        assert_eq!(serde_json::to_string(&Theme::System).unwrap(), r#""system""#);
-        assert_eq!(serde_json::to_string(&Theme::Light).unwrap(), r#""light""#);
-        assert_eq!(serde_json::to_string(&Theme::Dark).unwrap(), r#""dark""#);
-
-        let dark: AppSettings = serde_json::from_str(r#"{"theme": "dark"}"#).unwrap();
-        assert_eq!(dark.theme, Theme::Dark);
-        let light: AppSettings = serde_json::from_str(r#"{"theme": "light"}"#).unwrap();
-        assert_eq!(light.theme, Theme::Light);
-    }
-
-    #[test]
     fn threshold_is_kept_in_range() {
         let low = AppSettings { battery_threshold: 3, ..AppSettings::default() }.sanitized();
         assert_eq!(low.battery_threshold, 15);

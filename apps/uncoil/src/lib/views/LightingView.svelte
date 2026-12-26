@@ -480,6 +480,10 @@
 	const wheelActive = $derived(zoned && current?.kind === 'wheel');
 	const wheelCenter = $derived<[number, number] | null>(wheelActive && current?.kind === 'wheel' ? current.center : null);
 	function handleWheelCenter(next: [number, number] | null) {
+		const sameCenter =
+			(next === null && wheelCenter === null) ||
+			(next !== null && wheelCenter !== null && next[0] === wheelCenter[0] && next[1] === wheelCenter[1]);
+		if (sameCenter) return;
 		replacedStudio = false;
 		recordConfigChange('wheel-center');
 		const dest = target.kind === 'desk' ? baseOf(config) : ensureZoneForEdit(config, target, name)?.effect;

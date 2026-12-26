@@ -41,6 +41,8 @@
 	let outcome = $state<{ ok: boolean; text: string } | null>(null);
 	let openConfirm = $state<'save' | 'restore' | null>(null);
 	let loadToken = 0;
+	let sessionToken = 0;
+	let dumpFresh = $state(false);
 	let loadedFor = '';
 
 	onMount(() => {
@@ -76,6 +78,9 @@
 		loadError = null;
 		openConfirm = null;
 		picked = false;
+		if (!dumpFresh || (profile !== null && profile !== dump?.profile)) {
+			dumpFresh = false;
+		}
 		if (profile !== null && profile !== dump?.profile) {
 			dump = null;
 		}
@@ -95,6 +100,10 @@
 					targetProfile = pInfo.ids[0];
 				} else if (pInfo.ids.length > 1) {
 					profileNeeded = true;
+					dumpFresh = false;
+					selectedProfile = null;
+					picked = false;
+					openConfirm = null;
 					loading = false;
 					return false;
 				} else {
@@ -107,6 +116,7 @@
 			const d = await daemon<ActuationDump>('actuation.dump', id, targetProfile !== null ? { profile: targetProfile } : {});
 			if (token !== loadToken) return false;
 			dump = d;
+			dumpFresh = true;
 			dumpVersion++;
 			hasLoaded = true;
 			selectedProfile = d.profile;
@@ -129,11 +139,13 @@
 		if (id !== loadedFor) {
 			loadedFor = id;
 			loadToken++;
+			sessionToken++;
 			caps = null;
 			lastActCaps = null;
 			profiles = null;
 			profileNeeded = false;
 			dump = null;
+			dumpFresh = false;
 			hasLoaded = false;
 			selectedIds = new Set();
 			selectedProfile = null;
@@ -144,11 +156,14 @@
 		}
 		if (present) {
 			caps = null;
+			dumpFresh = false;
 			openConfirm = null;
 			untrack(() => load(id, null));
 		} else {
 			loadToken++;
+			sessionToken++;
 			caps = null;
+			dumpFresh = false;
 			openConfirm = null;
 			busy = false;
 			loading = false;
@@ -156,7 +171,7 @@
 	});
 
 	function switchProfile(p: number) {
-		if (loading || busy || !Number.isFinite(p) || (p === dump?.profile && !loadError)) return;
+		if (loading || busy || !Number.isFinite(p) || (p === dump?.profile && dumpFresh && !loadError)) return;
 		selectedProfile = p;
 		profileNeeded = false;
 		outcome = null;
@@ -229,7 +244,7 @@
 	});
 
 	function toggleKey(id: number) {
-		if (loading || busy) return;
+		if (loading || busy || !dumpFresh || profileNeeded || !present) return;
 		if (scope !== 'per_key') {
 			scope = 'per_key';
 			selectedIds = new Set([id]);
@@ -244,7 +259,7 @@
 	}
 
 	function selectOutlier(id: number) {
-		if (loading || busy) return;
+		if (loading || busy || !dumpFresh || profileNeeded || !present) return;
 		scope = 'per_key';
 		selectedIds = new Set([id]);
 		outcome = null;
@@ -252,7 +267,7 @@
 	}
 
 	function changeScope(next: Scope) {
-		if (loading || busy) return;
+		if (loading || busy || !dumpFresh || profileNeeded || !present) return;
 		scope = next;
 		outcome = null;
 		picked = false;
@@ -379,9 +394,10 @@
 	async function sendWrite(cmd: 'actuation.set' | 'actuation.reset') {
 		const isReset = cmd === 'actuation.reset';
 		const submitRows = isReset ? restorableRows : targetRows;
-		if (!dump || !submitRows.length || !caps || !present) return;
+		if (!dump || !dumpFresh || profileNeeded || !submitRows.length || !caps || !present) return;
 		const id = deviceId;
 		const tokenAtStart = loadToken;
+		const sessionAtStart = sessionToken;
 		const profile = dump.profile;
 		const intendedTenths = draftTenths;
 		busy = true;
@@ -399,7 +415,7 @@
 			if (id !== deviceId || tokenAtStart !== loadToken) return;
 			if (!r.verified || r.partial_error) {
 				const refreshed = await load(id, profile);
-				if (id !== deviceId) return;
+				if (id !== deviceId || sessionAtStart !== sessionToken) return;
 				const refreshNote = refreshed ? 'Refreshed from keyboard.' : `Refresh from keyboard failed${loadError ? ` (${loadError})` : ''}.`;
 				outcome = {
 					ok: false,
@@ -447,11 +463,11 @@
 			if (id !== deviceId || tokenAtStart !== loadToken) return;
 			const msg = errorText(e);
 			const refreshed = await load(id, profile);
-			if (id !== deviceId) return;
+			if (id !== deviceId || sessionAtStart !== sessionToken) return;
 			const refreshNote = refreshed ? 'Refreshed from keyboard before retrying.' : `Refresh from keyboard also failed${loadError ? ` (${loadError})` : ''}.`;
 			outcome = { ok: false, text: `${msg} ${refreshNote}` };
 		} finally {
-			if (id === deviceId && tokenAtStart === loadToken) busy = false;
+			if (id === deviceId && sessionAtStart === sessionToken) busy = false;
 		}
 	}
 </script>
@@ -475,7 +491,7 @@
 					{@const activeProf = dump?.active_profile ?? profiles?.active ?? null}
 					<label class="prof">
 						<span class="sr-only">Onboard profile</span>
-						<select class="input" value={selectedProfile === null ? '' : String(selectedProfile)} disabled={busy || loading} onchange={(e) => switchProfile(Number(e.currentTarget.value))}>
+						<select class="input" value={selectedProfile === null ? '' : String(selectedProfile)} disabled={busy || loading || !present} onchange={(e) => switchProfile(Number(e.currentTarget.value))}>
 							{#if selectedProfile === null}
 								<option value="" disabled>Choose profile…</option>
 							{/if}
@@ -487,7 +503,7 @@
 				{:else if dump && dump.profiles.length === 1}
 					<span class="prof-tag">Profile {dump.profiles[0]}{dump.active_profile === dump.profiles[0] ? ' (active)' : ''}</span>
 				{/if}
-				<fieldset class="scope-set" disabled={loading || busy}>
+				<fieldset class="scope-set" disabled={loading || busy || !dumpFresh || profileNeeded || !present}>
 					<div class="scope">
 						<Segmented
 							label="Scope"
@@ -506,7 +522,7 @@
 		<div class="map" aria-busy={loading}>
 			{#if loadError}
 				<p class="outcome bad" role="alert">{loadError}</p>
-				<button type="button" class="btn-quiet" disabled={loading || busy} onclick={() => load(deviceId, selectedProfile)}>Retry</button>
+				<button type="button" class="btn-quiet" disabled={loading || busy || !present} onclick={() => load(deviceId, selectedProfile)}>Retry</button>
 			{:else if profileNeeded}
 				<p class="note">The keyboard didn’t report which profile is active. Pick a profile above to view and edit actuation points.</p>
 			{:else if board && actCaps && dump}
@@ -570,6 +586,9 @@
 		</section>
 
 		{#snippet panel()}
+			{#if profileNeeded}
+				<p class="note">Pick a profile above first.</p>
+			{:else}
 			<div class="insp" in:fade={{ duration: ms(140) }}>
 				<div class="head-row">
 					<h2 class="kname">{targetTitle}</h2>
@@ -721,7 +740,7 @@
 					<p class="note">Click keys on the diagram (or press Space/Enter) to select one or more keys.</p>
 				{/if}
 
-				<fieldset class="edit" disabled={isLocked || loading || busy || !caps || !present || targetRows.length === 0}>
+				<fieldset class="edit" disabled={isLocked || loading || busy || !dumpFresh || profileNeeded || !caps || !present || targetRows.length === 0}>
 					<div class="slider-row">
 						<div class="sl">
 							<Slider
@@ -731,7 +750,7 @@
 								step={stepTenths / 10}
 								format={(v) => `${v.toFixed(1)} mm`}
 								ends={['Earlier', 'Deeper']}
-								disabled={isLocked || loading || busy || !caps || !present || targetRows.length === 0}
+								disabled={isLocked || loading || busy || !dumpFresh || profileNeeded || !caps || !present || targetRows.length === 0}
 								bind:value={() => draftTenths / 10, setDraftMm}
 							/>
 						</div>
@@ -769,7 +788,7 @@
 						snapshotKey="{deviceId}|p{pinnedProfile ?? ''}|{scope}|{[...selectedIds].sort((a, b) => a - b).join(',')}|set|{draftTenths}|{currentLabel}"
 						isOpen={openConfirm === 'save'}
 						onopenchange={(open) => (openConfirm = open ? 'save' : openConfirm === 'save' ? null : openConfirm)}
-						disabled={!dirty || isLocked || loading || !dump || !caps || !present}
+						disabled={!dirty || isLocked || loading || !dump || !dumpFresh || profileNeeded || !caps || !present}
 						{busy}
 						onconfirm={() => sendWrite('actuation.set')}
 					/>
@@ -781,7 +800,7 @@
 						snapshotKey="{deviceId}|p{pinnedProfile ?? ''}|{scope}|{[...selectedIds].sort((a, b) => a - b).join(',')}|reset|{restorableRows.map((k) => `${k.key}:${k.press_tenths}`).join(',')}"
 						isOpen={openConfirm === 'restore'}
 						onopenchange={(open) => (openConfirm = open ? 'restore' : openConfirm === 'restore' ? null : openConfirm)}
-						disabled={restorableRows.length === 0 || isLocked || loading || !dump || !caps || !present}
+						disabled={restorableRows.length === 0 || isLocked || loading || !dump || !dumpFresh || profileNeeded || !caps || !present}
 						{busy}
 						onconfirm={() => sendWrite('actuation.reset')}
 					/>
@@ -791,6 +810,7 @@
 					<p class="outcome" class:bad={!outcome.ok} role="status" in:fade={{ duration: ms(160) }}>{outcome.text}</p>
 				{/if}
 			</div>
+			{/if}
 		{/snippet}
 	</Workspace>
 {/if}

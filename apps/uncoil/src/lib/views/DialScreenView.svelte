@@ -12,6 +12,7 @@
 	import { pipe, loadDevices, errorText, shortName } from '#lib/daemon.svelte.ts';
 	import { locked } from '#lib/checks.ts';
 	import { DIAL_MODES } from '#lib/keys.ts';
+	import { KEYBOARD_ART } from '#lib/art/keyboards.ts';
 	import { ms } from '#lib/motion.ts';
 	import type { Capabilities, DialState, Feature, FeatureCheck, OledState, ProfileInfo, WriteResult } from '#lib/types.ts';
 
@@ -37,6 +38,8 @@
 	let profileNeeded = $state(false);
 	let loadedProfile = $state<number | null>(null);
 	let hasLoaded = $state(false);
+	let dialFresh = $state(false);
+	let oledFresh = $state(false);
 	let dial = $state<DialState | null>(null);
 	let dialChoice = $state<string | null>(null);
 	let dialLoading = $state(false);
@@ -72,6 +75,7 @@
 		const switchingProfile = loadedProfile !== profile;
 		dialLoading = true;
 		dialError = null;
+		dialFresh = false;
 		if (switchingProfile) {
 			dial = null;
 			dialChoice = null;
@@ -83,6 +87,7 @@
 			dial = s;
 			dialChoice = s.mode;
 			loadedProfile = profile;
+			dialFresh = true;
 			hasLoaded = true;
 		} catch (e) {
 			if (token !== dialToken || id !== deviceId) return;
@@ -96,6 +101,9 @@
 		const token = ++loadToken;
 		dialToken++;
 		caps = null;
+		dialFresh = false;
+		oledFresh = false;
+		profileNeeded = false;
 		dialLoading = false;
 		dialError = null;
 		oledError = null;
@@ -117,7 +125,8 @@
 			lastDeviceName = c.name;
 			if (o) {
 				oled = o;
-				oledBright = o.brightness ?? 100;
+				oledFresh = true;
+				if (o.brightness !== null) oledBright = o.brightness;
 				hasLoaded = true;
 			}
 			if (!wantDial) return;
@@ -132,6 +141,7 @@
 				} else if (pInfo.ids.length === 1) {
 					p = pInfo.ids[0];
 				} else if (pInfo.ids.length > 1) {
+					selectedProfile = null;
 					profileNeeded = true;
 					return;
 				} else {
@@ -168,6 +178,8 @@
 			selectedProfile = null;
 			loadedProfile = null;
 			hasLoaded = false;
+			dialFresh = false;
+			oledFresh = false;
 			profileNeeded = false;
 			dial = null;
 			dialChoice = null;
@@ -189,28 +201,34 @@
 			loadToken++;
 			dialToken++;
 			caps = null;
+			dialFresh = false;
+			oledFresh = false;
+			batchResults = null;
+			if (dial) dialChoice = dial.mode;
+			if (oled && oled.brightness !== null) oledBright = oled.brightness;
 			dialLoading = false;
 			saving = false;
 		}
 	});
 
 	function switchProfile(p: number) {
-		if (!Number.isFinite(p) || saving || (p === selectedProfile && !dialError)) return;
+		if (!Number.isFinite(p) || saving || (p === selectedProfile && dialFresh && !dialError)) return;
 		selectedProfile = p;
 		profileNeeded = false;
 		batchResults = null;
 		loadDial(deviceId, p);
 	}
 
-	const dialReady = $derived(!!dial && selectedProfile !== null && loadedProfile === selectedProfile && !dialLoading && !dialError);
+	const dialReady = $derived(!!dial && dialFresh && !profileNeeded && selectedProfile !== null && loadedProfile === selectedProfile && !dialLoading && !dialError);
 	const dialDirty = $derived(hasDial && dialReady && !!dialChoice && dialChoice !== dial?.mode);
-	const oledDirty = $derived(hasOled && !!oled && Math.round(oledBright) !== oled.brightness);
+	const oledReady = $derived(hasOled && !!oled && oledFresh && oled.brightness !== null && !oledError);
+	const oledDirty = $derived(oledReady && Math.round(oledBright) !== oled!.brightness);
 
 	function discardDial() {
 		if (dial) dialChoice = dial.mode;
 	}
 	function discardOled() {
-		if (oled) oledBright = oled.brightness ?? 100;
+		if (oled && oled.brightness !== null) oledBright = oled.brightness;
 	}
 	function discardAll() {
 		discardDial();
@@ -259,7 +277,7 @@
 		const tokenAtStart = loadToken;
 		const dialTokenAtStart = dialToken;
 		const willWriteDial = dialDirty && selectedProfile !== null && !!dialChoice && !dialLocked;
-		const willWriteOled = oledDirty && !!oled && !oledLocked;
+		const willWriteOled = oledDirty && oledReady && !oledLocked;
 		const profile = selectedProfile;
 		const requestedDial = willWriteDial ? dialChoice : null;
 		const requestedOled = willWriteOled ? Math.round(oledBright) : null;
@@ -328,7 +346,8 @@
 	}
 
 	const lower = (s: string | null) => (s ? s.toLowerCase().replace(/_/g, ' ').replace(/^\w/, (c) => c.toUpperCase()) : '—');
-	const barWidth = $derived(Math.max(0, Math.min(44, (Math.round(oledBright) / 100) * 44)));
+	const barWidth = $derived(!oled || oled.brightness === null ? 0 : Math.max(0, Math.min(44, (Math.round(oledBright) / 100) * 44)));
+	const rightCorner = $derived(Boolean(KEYBOARD_ART[deviceId]?.sideDial || (KEYBOARD_ART[deviceId]?.oled && hasOled)));
 </script>
 
 {#if !pipe.loaded}
@@ -364,48 +383,84 @@
 		{#if hasDial || hasOled}
 			<section class="callout-card" aria-label="Command dial and screen location">
 				<svg class="corner-svg" viewBox="0 0 220 84" width="220" height="84" aria-hidden="true">
-					<!-- Top-left keyboard case cutaway -->
-					<path d="M8 78 L8 18 Q8 8 18 8 L212 8 L212 78" fill="var(--case)" stroke="var(--case-edge)" stroke-width="1.25" />
-					<!-- Recessed key plate and subtle keycap row -->
-					<rect x="20" y="54" width="180" height="24" rx="3" fill="var(--plate)" />
-					<rect x="24" y="58" width="24" height="18" rx="3" fill="var(--cap)" stroke="var(--cap-edge)" stroke-width="1" />
-					<rect x="52" y="58" width="24" height="18" rx="3" fill="var(--cap)" stroke="var(--cap-edge)" stroke-width="1" />
-					<rect x="80" y="58" width="24" height="18" rx="3" fill="var(--cap)" stroke="var(--cap-edge)" stroke-width="1" />
-					<rect x="108" y="58" width="24" height="18" rx="3" fill="var(--cap)" stroke="var(--cap-edge)" stroke-width="1" />
-					<rect x="136" y="58" width="24" height="18" rx="3" fill="var(--cap)" stroke="var(--cap-edge)" stroke-width="1" />
-					<rect x="164" y="58" width="32" height="18" rx="3" fill="var(--cap)" stroke="var(--cap-edge)" stroke-width="1" />
-					<!-- Command dial (top-left) -->
-					{#if hasDial}
-						{#if dialDirty}
-							<circle cx="36" cy="34" r="20.5" fill="none" stroke="var(--color-changed)" stroke-width="1.25" stroke-dasharray="3 2" />
+					{#if rightCorner}
+						<!-- Top-right keyboard case cutaway (e.g., side dial + OLED right of F12) -->
+						<path d="M8 78 L8 8 L194 8 Q204 8 204 18 L204 78" fill="var(--case)" stroke="var(--case-edge)" stroke-width="1.25" />
+						<!-- Recessed key plate and subtle keycap row -->
+						<rect x="16" y="54" width="180" height="24" rx="3" fill="var(--plate)" />
+						<rect x="20" y="58" width="28" height="18" rx="3" fill="var(--cap)" stroke="var(--cap-edge)" stroke-width="1" />
+						<rect x="52" y="58" width="24" height="18" rx="3" fill="var(--cap)" stroke="var(--cap-edge)" stroke-width="1" />
+						<rect x="80" y="58" width="24" height="18" rx="3" fill="var(--cap)" stroke="var(--cap-edge)" stroke-width="1" />
+						<rect x="108" y="58" width="24" height="18" rx="3" fill="var(--cap)" stroke="var(--cap-edge)" stroke-width="1" />
+						<rect x="136" y="58" width="24" height="18" rx="3" fill="var(--cap)" stroke="var(--cap-edge)" stroke-width="1" />
+						<rect x="164" y="58" width="28" height="18" rx="3" fill="var(--cap)" stroke="var(--cap-edge)" stroke-width="1" />
+						<!-- Recessed OLED screen on top-right -->
+						{#if hasOled}
+							{#if oledDirty}
+								<rect x="133" y="18" width="60" height="30" rx="4.5" fill="none" stroke="var(--color-changed)" stroke-width="1.25" stroke-dasharray="3 2" />
+							{/if}
+							<rect x="136" y="21" width="54" height="24" rx="3" fill="#1a1816" stroke="var(--case-edge)" stroke-width="1" />
+							<rect x="141" y="30" width="44" height="6" rx="2" fill="rgb(255 255 255 / 0.14)" />
+							<rect x="141" y="30" width={barWidth} height="6" rx="2" fill="rgb(238 234 228 / 0.88)" />
+							<line x1="136" y1="33" x2="116" y2="33" stroke="var(--color-seam-2)" stroke-width="1" />
+							<text x="111" y="36" text-anchor="end" class="callout-label">OLED</text>
 						{/if}
-						<circle cx="36" cy="34" r="17" fill="var(--cap-skirt)" stroke="var(--case-edge)" stroke-width="1" />
-						{#each DIAL_KNURLS as k, i (i)}
-							<line x1={k.x1} y1={k.y1} x2={k.x2} y2={k.y2} stroke="var(--seam-line)" stroke-width="1" stroke-linecap="round" />
-						{/each}
-						<circle cx="36" cy="34" r="12.5" fill="var(--cap)" stroke="var(--cap-edge)" stroke-width="1" />
-						<circle cx="36" cy="25.5" r="1.8" fill={dialDirty ? 'var(--color-changed)' : 'var(--color-ink-3)'} />
-					{/if}
-					<!-- Recessed OLED screen beside the dial -->
-					{#if hasOled}
-						{#if oledDirty}
-							<rect x="63" y="18" width="60" height="30" rx="4.5" fill="none" stroke="var(--color-changed)" stroke-width="1.25" stroke-dasharray="3 2" />
+						<!-- Side command dial protruding from the right edge -->
+						{#if hasDial}
+							{#if dialDirty}
+								<rect x="202" y="18" width="13" height="30" rx="3" fill="none" stroke="var(--color-changed)" stroke-width="1.25" stroke-dasharray="3 2" />
+							{/if}
+							<rect x="204" y="21" width="9" height="24" rx="2" fill="var(--cap-skirt)" stroke="var(--case-edge)" stroke-width="1" />
+							<line x1="206" y1="26" x2="212" y2="26" stroke="var(--seam-line)" stroke-width="1" stroke-linecap="round" />
+							<line x1="206" y1="30" x2="212" y2="30" stroke="var(--seam-line)" stroke-width="1" stroke-linecap="round" />
+							<line x1="206" y1="34" x2="212" y2="34" stroke="var(--seam-line)" stroke-width="1" stroke-linecap="round" />
+							<line x1="206" y1="38" x2="212" y2="38" stroke="var(--seam-line)" stroke-width="1" stroke-linecap="round" />
+							<circle cx="208.5" cy="24" r="1.3" fill={dialDirty ? 'var(--color-changed)' : 'var(--color-ink-3)'} />
 						{/if}
-						<rect x="66" y="21" width="54" height="24" rx="3" fill="#1a1816" stroke="var(--case-edge)" stroke-width="1" />
-						<rect x="71" y="30" width="44" height="6" rx="2" fill="rgb(255 255 255 / 0.14)" />
-						<rect x="71" y="30" width={barWidth} height="6" rx="2" fill="rgb(238 234 228 / 0.88)" />
-					{/if}
-					<!-- Callout leaders -->
-					{#if hasDial}
-						<line x1="19" y1="34" x2="12" y2="34" stroke="var(--color-seam-2)" stroke-width="1" />
-					{/if}
-					{#if hasOled}
-						<line x1="120" y1="33" x2="140" y2="33" stroke="var(--color-seam-2)" stroke-width="1" />
-						<text x="145" y="36" class="callout-label">OLED</text>
+					{:else}
+						<!-- Top-left keyboard case cutaway -->
+						<path d="M8 78 L8 18 Q8 8 18 8 L212 8 L212 78" fill="var(--case)" stroke="var(--case-edge)" stroke-width="1.25" />
+						<!-- Recessed key plate and subtle keycap row -->
+						<rect x="20" y="54" width="180" height="24" rx="3" fill="var(--plate)" />
+						<rect x="24" y="58" width="24" height="18" rx="3" fill="var(--cap)" stroke="var(--cap-edge)" stroke-width="1" />
+						<rect x="52" y="58" width="24" height="18" rx="3" fill="var(--cap)" stroke="var(--cap-edge)" stroke-width="1" />
+						<rect x="80" y="58" width="24" height="18" rx="3" fill="var(--cap)" stroke="var(--cap-edge)" stroke-width="1" />
+						<rect x="108" y="58" width="24" height="18" rx="3" fill="var(--cap)" stroke="var(--cap-edge)" stroke-width="1" />
+						<rect x="136" y="58" width="24" height="18" rx="3" fill="var(--cap)" stroke="var(--cap-edge)" stroke-width="1" />
+						<rect x="164" y="58" width="32" height="18" rx="3" fill="var(--cap)" stroke="var(--cap-edge)" stroke-width="1" />
+						<!-- Command dial (top-left) -->
+						{#if hasDial}
+							{#if dialDirty}
+								<circle cx="36" cy="34" r="20.5" fill="none" stroke="var(--color-changed)" stroke-width="1.25" stroke-dasharray="3 2" />
+							{/if}
+							<circle cx="36" cy="34" r="17" fill="var(--cap-skirt)" stroke="var(--case-edge)" stroke-width="1" />
+							{#each DIAL_KNURLS as k, i (i)}
+								<line x1={k.x1} y1={k.y1} x2={k.x2} y2={k.y2} stroke="var(--seam-line)" stroke-width="1" stroke-linecap="round" />
+							{/each}
+							<circle cx="36" cy="34" r="12.5" fill="var(--cap)" stroke="var(--cap-edge)" stroke-width="1" />
+							<circle cx="36" cy="25.5" r="1.8" fill={dialDirty ? 'var(--color-changed)' : 'var(--color-ink-3)'} />
+						{/if}
+						<!-- Recessed OLED screen beside the dial -->
+						{#if hasOled}
+							{#if oledDirty}
+								<rect x="63" y="18" width="60" height="30" rx="4.5" fill="none" stroke="var(--color-changed)" stroke-width="1.25" stroke-dasharray="3 2" />
+							{/if}
+							<rect x="66" y="21" width="54" height="24" rx="3" fill="#1a1816" stroke="var(--case-edge)" stroke-width="1" />
+							<rect x="71" y="30" width="44" height="6" rx="2" fill="rgb(255 255 255 / 0.14)" />
+							<rect x="71" y="30" width={barWidth} height="6" rx="2" fill="rgb(238 234 228 / 0.88)" />
+						{/if}
+						<!-- Callout leaders -->
+						{#if hasDial}
+							<line x1="19" y1="34" x2="12" y2="34" stroke="var(--color-seam-2)" stroke-width="1" />
+						{/if}
+						{#if hasOled}
+							<line x1="120" y1="33" x2="140" y2="33" stroke="var(--color-seam-2)" stroke-width="1" />
+							<text x="145" y="36" class="callout-label">OLED</text>
+						{/if}
 					{/if}
 				</svg>
 				<div class="callout-copy">
-					<p class="callout-title">Top-left control corner</p>
+					<p class="callout-title">{rightCorner ? 'Top-right control corner' : 'Top-left control corner'}</p>
 					<dl class="callout-stats">
 						{#if hasDial}
 							<div>
@@ -428,7 +483,7 @@
 										<span>{oled?.brightness ?? '?'}% → {Math.round(oledBright)}%</span>
 										<span class="callout-tag">Preview</span>
 									{:else}
-										<span>{oled ? `${oled.brightness ?? '—'}% brightness` : 'Reading…'}</span>
+										<span>{oled ? (oled.brightness !== null ? `${oled.brightness}% brightness` : 'Brightness unavailable') : 'Reading…'}</span>
 									{/if}
 								</dd>
 							</div>
@@ -477,7 +532,10 @@
 				<section class="card" aria-labelledby="oled-title">
 					<h2 id="oled-title" class="section-title">Screen</h2>
 					<p class="note">The keyboard's small display.</p>
-					<Slider label="Brightness" min={0} max={100} bind:value={oledBright} format={(v) => `${Math.round(v)}%`} disabled={oledLocked || saving || !oled || !caps || !present} />
+					<Slider label="Brightness" min={0} max={100} bind:value={oledBright} format={(v) => `${Math.round(v)}%`} disabled={oledLocked || saving || !oledReady || !caps || !present} />
+					{#if oled && oled.brightness === null}
+						<p class="note">Screen brightness couldn’t be read from the keyboard, so it can’t be changed right now.</p>
+					{/if}
 					{#if oledDirty && oled}
 						<div class="diff-row" in:fade={{ duration: ms(140) }}>
 							<div class="diff-info">

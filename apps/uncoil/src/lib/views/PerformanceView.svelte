@@ -466,8 +466,8 @@
 				after: stagesValid ? formatStages(stages, active) : 'Invalid range'
 			});
 		}
-		// Never put live `nostore` DPI in the onboard drawer.
-		if (isStoredDpi && dpiDirty && perf?.dpi) {
+		// Never put live `nostore` DPI in the onboard drawer; keep `varstore` visible while dimmed on disconnect.
+		if (displayDpiStorage === 'varstore' && dpiDirty && perf?.dpi) {
 			out.push({
 				id: 'dpi',
 				label: 'Current DPI',
@@ -528,17 +528,12 @@
 		const willWriteScroll = scrollDirty && !!scroll && !scrollLocked;
 
 		const requestedStages = willWriteStages ? { active, list: $state.snapshot(stages) as Dpi[] } : null;
-		const beforeStages = willWriteStages && perf?.stages ? { active: perf.stages.active, list: perf.stages.list.map((s) => ({ ...s })) } : null;
 		const requestedDpi: Dpi | null = willWriteDpi ? { x: dpiX, y: dpiY } : null;
-		const beforeDpi: Dpi | null = willWriteDpi && perf?.dpi ? { ...perf.dpi } : null;
 		const requestedPoll = willWritePoll ? poll : null;
-		const beforePoll = willWritePoll && perf?.poll_hz != null ? perf.poll_hz : null;
 		const requestedScroll = willWriteScroll ? ($state.snapshot(scrollChanges) as Partial<ScrollState>) : null;
-		const beforeScroll: Partial<ScrollState> | null = willWriteScroll ? { ...$state.snapshot(scrollBefore) } : null;
 
 		const outcomes: StagedWriteOutcome[] = [];
 		const savedPrev: PreviousStoredSnapshot = {};
-		let capturedPrev = false;
 
 		saving = true;
 		batchResults = null;
@@ -552,21 +547,27 @@
 					if (r.unchanged) {
 						adopt(r.after, { stages: true, live: !willWriteDpi });
 						outcomes.push({ id: 'stages', label: 'DPI stages', status: 'unchanged', detail: `Already set to ${back}.` });
-					} else if (r.verified) {
-						if (beforeStages) {
-							savedPrev.stages = beforeStages;
-							capturedPrev = true;
-						}
-						adopt(r.after, { stages: true, live: !willWriteDpi });
-						outcomes.push({ id: 'stages', label: 'DPI stages', status: 'verified', detail: `Saved. Reads back ${back}.` });
 					} else {
-						if (perf) perf = { ...perf, stages: r.after.stages, ...(!willWriteDpi ? { dpi: r.after.dpi } : {}) };
-						outcomes.push({
-							id: 'stages',
-							label: 'DPI stages',
-							status: 'mismatch',
-							detail: `Requested ${formatStages(requestedStages.list, requestedStages.active)}, but reads back ${back}.`
-						});
+						const prevStages = r.before.stages
+							? { active: r.before.stages.active, list: r.before.stages.list.map((s) => ({ ...s })) }
+							: null;
+						if (prevStages) {
+							savedPrev.stages = prevStages;
+							previousSnapshot = { ...savedPrev };
+						}
+						if (r.verified) {
+							adopt(r.after, { stages: true, live: !willWriteDpi });
+							outcomes.push({ id: 'stages', label: 'DPI stages', status: 'verified', detail: `Saved. Reads back ${back}.` });
+						} else {
+							if (perf) perf = { ...perf, stages: r.after.stages, ...(!willWriteDpi ? { dpi: r.after.dpi } : {}) };
+							const wasNote = prevStages ? ` (was ${formatStages(prevStages.list, prevStages.active)})` : '';
+							outcomes.push({
+								id: 'stages',
+								label: 'DPI stages',
+								status: 'mismatch',
+								detail: `Requested ${formatStages(requestedStages.list, requestedStages.active)}, but reads back ${back}${wasNote}.`
+							});
+						}
 					}
 				} catch (e) {
 					if (id !== deviceId || tokenAtStart !== loadToken) return;
@@ -582,21 +583,25 @@
 					if (r.unchanged) {
 						adopt(r.after, { live: true });
 						outcomes.push({ id: 'dpi', label: 'Current DPI', status: 'unchanged', detail: `Already set to ${back}.` });
-					} else if (r.verified) {
-						if (beforeDpi) {
-							savedPrev.dpi = beforeDpi;
-							capturedPrev = true;
-						}
-						adopt(r.after, { live: true });
-						outcomes.push({ id: 'dpi', label: 'Current DPI', status: 'verified', detail: `Saved. Reads back ${back}.` });
 					} else {
-						if (perf) perf = { ...perf, dpi: r.after.dpi };
-						outcomes.push({
-							id: 'dpi',
-							label: 'Current DPI',
-							status: 'mismatch',
-							detail: `Requested ${fmt(requestedDpi)} DPI, but reads back ${back}.`
-						});
+						const prevDpi = r.before.dpi ? { ...r.before.dpi } : null;
+						if (prevDpi) {
+							savedPrev.dpi = prevDpi;
+							previousSnapshot = { ...savedPrev };
+						}
+						if (r.verified) {
+							adopt(r.after, { live: true });
+							outcomes.push({ id: 'dpi', label: 'Current DPI', status: 'verified', detail: `Saved. Reads back ${back}.` });
+						} else {
+							if (perf) perf = { ...perf, dpi: r.after.dpi };
+							const wasNote = prevDpi ? ` (was ${fmt(prevDpi)} DPI)` : '';
+							outcomes.push({
+								id: 'dpi',
+								label: 'Current DPI',
+								status: 'mismatch',
+								detail: `Requested ${fmt(requestedDpi)} DPI, but reads back ${back}${wasNote}.`
+							});
+						}
 					}
 				} catch (e) {
 					if (id !== deviceId || tokenAtStart !== loadToken) return;
@@ -612,21 +617,25 @@
 					if (r.unchanged) {
 						adopt(r.after, { poll: true });
 						outcomes.push({ id: 'poll', label: 'Polling rate', status: 'unchanged', detail: `Already set to ${back}.` });
-					} else if (r.verified) {
-						if (beforePoll !== null) {
-							savedPrev.poll_hz = beforePoll;
-							capturedPrev = true;
-						}
-						adopt(r.after, { poll: true });
-						outcomes.push({ id: 'poll', label: 'Polling rate', status: 'verified', detail: `Saved. Reads back ${back}.` });
 					} else {
-						if (perf) perf = { ...perf, poll_hz: r.after.poll_hz };
-						outcomes.push({
-							id: 'poll',
-							label: 'Polling rate',
-							status: 'mismatch',
-							detail: `Requested ${requestedPoll} Hz, but reads back ${back}.`
-						});
+						const prevPoll = r.before.poll_hz;
+						if (prevPoll !== null) {
+							savedPrev.poll_hz = prevPoll;
+							previousSnapshot = { ...savedPrev };
+						}
+						if (r.verified) {
+							adopt(r.after, { poll: true });
+							outcomes.push({ id: 'poll', label: 'Polling rate', status: 'verified', detail: `Saved. Reads back ${back}.` });
+						} else {
+							if (perf) perf = { ...perf, poll_hz: r.after.poll_hz };
+							const wasNote = prevPoll !== null ? ` (was ${prevPoll} Hz)` : '';
+							outcomes.push({
+								id: 'poll',
+								label: 'Polling rate',
+								status: 'mismatch',
+								detail: `Requested ${requestedPoll} Hz, but reads back ${back}${wasNote}.`
+							});
+						}
 					}
 				} catch (e) {
 					if (id !== deviceId || tokenAtStart !== loadToken) return;
@@ -641,21 +650,29 @@
 					if (r.unchanged) {
 						adoptScroll(r.after);
 						outcomes.push({ id: 'scroll', label: 'Scroll wheel', status: 'unchanged', detail: `Already set to ${scrollText(r.after)}.` });
-					} else if (r.verified) {
-						if (beforeScroll && Object.keys(beforeScroll).length > 0) {
-							savedPrev.scroll = beforeScroll;
-							capturedPrev = true;
-						}
-						adoptScroll(r.after);
-						outcomes.push({ id: 'scroll', label: 'Scroll wheel', status: 'verified', detail: `Saved. Reads back ${scrollText(r.after)}.` });
 					} else {
-						scroll = r.after;
-						outcomes.push({
-							id: 'scroll',
-							label: 'Scroll wheel',
-							status: 'mismatch',
-							detail: `Requested ${scrollText(requestedScroll)}, but reads back ${scrollText(r.after)}.`
-						});
+						const prevScroll: Partial<ScrollState> = {};
+						if (requestedScroll.mode !== undefined && r.before.mode !== null) prevScroll.mode = r.before.mode;
+						if (requestedScroll.acceleration !== undefined && r.before.acceleration !== null) prevScroll.acceleration = r.before.acceleration;
+						if (requestedScroll.smart_reel !== undefined && r.before.smart_reel !== null) prevScroll.smart_reel = r.before.smart_reel;
+						const hasPrevScroll = Object.keys(prevScroll).length > 0;
+						if (hasPrevScroll) {
+							savedPrev.scroll = prevScroll;
+							previousSnapshot = { ...savedPrev };
+						}
+						if (r.verified) {
+							adoptScroll(r.after);
+							outcomes.push({ id: 'scroll', label: 'Scroll wheel', status: 'verified', detail: `Saved. Reads back ${scrollText(r.after)}.` });
+						} else {
+							scroll = r.after;
+							const wasNote = hasPrevScroll ? ` (was ${scrollText(prevScroll)})` : '';
+							outcomes.push({
+								id: 'scroll',
+								label: 'Scroll wheel',
+								status: 'mismatch',
+								detail: `Requested ${scrollText(requestedScroll)}, but reads back ${scrollText(r.after)}${wasNote}.`
+							});
+						}
 					}
 				} catch (e) {
 					if (id !== deviceId || tokenAtStart !== loadToken) return;
@@ -664,7 +681,6 @@
 			}
 
 			if (id !== deviceId || tokenAtStart !== loadToken) return;
-			if (capturedPrev) previousSnapshot = savedPrev;
 			batchResults = outcomes;
 		} finally {
 			if (id === deviceId && tokenAtStart === loadToken) saving = false;

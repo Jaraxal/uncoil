@@ -72,6 +72,7 @@
 	let staged = $state<Map<number, StagedKeyEdit>>(new Map());
 	let batchResults = $state<StagedWriteOutcome[] | null>(null);
 	let loadToken = 0;
+	let dataFresh = $state(false);
 	let loadedFor = '';
 	let lastKind = $state<DeviceKind | undefined>(undefined);
 	let lastFeatures = $state<Feature[]>([]);
@@ -109,6 +110,7 @@
 		const switchingTarget = loadedProfile !== profile || loadedLayer !== l;
 		loading = true;
 		loadError = null;
+		dataFresh = false;
 		if (switchingTarget) {
 			staged = new Map();
 			batchResults = null;
@@ -128,6 +130,7 @@
 			normal = n ?? r;
 			loadedProfile = profile;
 			loadedLayer = l;
+			dataFresh = true;
 			hasLoaded = true;
 			selectedId = prevSelected !== null && r.some((k) => k.key === prevSelected) ? prevSelected : (r[0]?.key ?? null);
 		} catch (e) {
@@ -142,6 +145,7 @@
 		const token = ++loadToken;
 		loading = true;
 		loadError = null;
+		dataFresh = false;
 		profileNeeded = false;
 		caps = null;
 
@@ -171,6 +175,8 @@
 				} else if (pInfo.ids.length === 1) {
 					p = pInfo.ids[0];
 				} else if (pInfo.ids.length > 1) {
+					selectedProfile = null;
+					dataFresh = false;
 					profileNeeded = true;
 					loading = false;
 					return;
@@ -207,6 +213,7 @@
 			selectedProfile = null;
 			loadedProfile = null;
 			loadedLayer = null;
+			dataFresh = false;
 			profileNeeded = false;
 			rows = [];
 			normal = [];
@@ -231,6 +238,7 @@
 		} else {
 			loadToken++;
 			caps = null;
+			dataFresh = false;
 			loading = false;
 			busy = false;
 			staged = new Map();
@@ -249,7 +257,7 @@
 	}
 
 	function switchProfile(p: number) {
-		if (busy || staged.size > 0 || !Number.isFinite(p) || (p === selectedProfile && !loadError)) return;
+		if (busy || staged.size > 0 || !Number.isFinite(p) || (p === selectedProfile && dataFresh && !loadError)) return;
 		selectedProfile = p;
 		profileNeeded = false;
 		batchResults = null;
@@ -258,7 +266,7 @@
 
 	const selected = $derived(rows.find((k) => k.key === selectedId) ?? null);
 	const dataReady = $derived(
-		selectedProfile !== null && loadedProfile === selectedProfile && loadedLayer === layer && !loadError && !loading
+		dataFresh && !profileNeeded && selectedProfile !== null && loadedProfile === selectedProfile && loadedLayer === layer && !loadError && !loading
 	);
 	const normalById = $derived(new Map(normal.map((k) => [k.key, k.function])));
 	/** Does this key do something other than its normal job on the layer shown? */
@@ -635,7 +643,7 @@
 	let captureBoxEl = $state<HTMLDivElement | undefined>(undefined);
 
 	function startCapture() {
-		if (isLocked || loading || busy || selectedProfile === null || !caps || !present) return;
+		if (isLocked || !dataReady || loading || busy || selectedProfile === null || !caps || !present) return;
 		captureError = null;
 		heldMods = [];
 		capturing = true;
@@ -810,7 +818,7 @@
 	);
 
 	async function executeBatch() {
-		if (selectedProfile === null || !caps || !present || orderedStaged.length === 0 || batchBlockedByLeftClickGuard) return;
+		if (!dataReady || selectedProfile === null || !caps || !present || orderedStaged.length === 0 || batchBlockedByLeftClickGuard) return;
 		const id = deviceId;
 		const profile = selectedProfile;
 		const currentLayer = layer;
@@ -1068,7 +1076,7 @@
 
 						<CheckNotice {deviceId} {caps} features={['keymap']} {onchecks} compact />
 
-						<fieldset class="edit" disabled={isLocked || loading || busy || !caps || !present || selectedProfile === null}>
+						<fieldset class="edit" disabled={isLocked || !dataReady || loading || busy || !caps || !present || selectedProfile === null}>
 						{#if !capturing}
 							<button bind:this={captureBtnEl} type="button" class="btn-quiet capture-btn" onclick={startCapture}>
 								<KeyboardIcon size={14} />Press a shortcut

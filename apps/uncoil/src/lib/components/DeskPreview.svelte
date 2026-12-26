@@ -237,12 +237,14 @@
 		panning = true;
 		fitEl?.setPointerCapture(e.pointerId);
 	}
+	const hasKeyboardOnDesk = $derived(desk.some((d) => d.kind === 'keyboard'));
 	const autoWheelCenter = $derived.by((): [number, number] => {
 		const kb = desk.find((d) => d.kind === 'keyboard');
 		if (kb) return [kb.x + kb.w / 2, kb.y + kb.h / 2];
-		return [bounds.x0 + bounds.w / 2, bounds.y0 + bounds.h / 2];
+		return [8.1, 3.1];
 	});
 	const wheelPos = $derived(wheelCenter ?? autoWheelCenter);
+	const wheelPassive = $derived(!!onpick || marqueeActive);
 	let wheelDrag = $state(false);
 	function grabWheel(e: PointerEvent) {
 		if (e.button !== 0 || !onwheelcenter) return;
@@ -489,33 +491,51 @@
 					></span>
 				{/if}
 				{#if onwheelcenter}
-					<button
-						type="button"
-						class="wheel-handle"
-						class:auto={wheelCenter == null}
-						class:held={wheelDrag}
-						style:left="{((wheelPos[0] - bounds.x0) / bounds.w) * 100}%"
-						style:top="{((wheelPos[1] - bounds.y0) / bounds.h) * 100}%"
-						aria-label="Wheel center ({wheelCenter == null ? 'keyboard center' : `${wheelPos[0].toFixed(1)}, ${wheelPos[1].toFixed(1)}`})"
-						title="Drag to move the wheel center (Alt: finer steps, arrow keys to nudge, double-click or Delete to reset)"
-						onpointerdown={grabWheel}
-						onpointermove={dragWheel}
-						onpointerup={dropWheel}
-						onpointercancel={dropWheel}
-						onkeydown={nudgeWheel}
-						ondblclick={(e) => {
-							e.stopPropagation();
-							onwheelcenter(null);
-						}}
-					>
-						<svg viewBox="0 0 28 28" width="28" height="28" aria-hidden="true">
-							<circle cx="14" cy="14" r="9" class="wh-outer" />
-							<circle cx="14" cy="14" r="9" class="wh-inner" />
-							<path d="M14 2v6M14 20v6M2 14h6M20 14h6" class="wh-outer" />
-							<path d="M14 2v6M14 20v6M2 14h6M20 14h6" class="wh-inner" />
-							<circle cx="14" cy="14" r="2.2" class="wh-dot" />
-						</svg>
-					</button>
+					{#if wheelPassive}
+						<span
+							class="wheel-handle passive"
+							class:auto={wheelCenter == null}
+							style:left="{((wheelPos[0] - bounds.x0) / bounds.w) * 100}%"
+							style:top="{((wheelPos[1] - bounds.y0) / bounds.h) * 100}%"
+							aria-hidden="true"
+						>
+							<svg viewBox="0 0 28 28" width="28" height="28" aria-hidden="true">
+								<circle cx="14" cy="14" r="9" class="wh-outer" />
+								<circle cx="14" cy="14" r="9" class="wh-inner" />
+								<path d="M14 2v6M14 20v6M2 14h6M20 14h6" class="wh-outer" />
+								<path d="M14 2v6M14 20v6M2 14h6M20 14h6" class="wh-inner" />
+								<circle cx="14" cy="14" r="2.2" class="wh-dot" />
+							</svg>
+						</span>
+					{:else}
+						<button
+							type="button"
+							class="wheel-handle"
+							class:auto={wheelCenter == null}
+							class:held={wheelDrag}
+							style:left="{((wheelPos[0] - bounds.x0) / bounds.w) * 100}%"
+							style:top="{((wheelPos[1] - bounds.y0) / bounds.h) * 100}%"
+							aria-label="Wheel center ({wheelCenter == null ? (hasKeyboardOnDesk ? 'keyboard center' : 'default center') : `${wheelPos[0].toFixed(1)}, ${wheelPos[1].toFixed(1)}`})"
+							title="Drag to move the wheel center (Alt: finer steps, arrow keys to nudge, double-click or Delete to reset)"
+							onpointerdown={grabWheel}
+							onpointermove={dragWheel}
+							onpointerup={dropWheel}
+							onpointercancel={dropWheel}
+							onkeydown={nudgeWheel}
+							ondblclick={(e) => {
+								e.stopPropagation();
+								onwheelcenter(null);
+							}}
+						>
+							<svg viewBox="0 0 28 28" width="28" height="28" aria-hidden="true">
+								<circle cx="14" cy="14" r="9" class="wh-outer" />
+								<circle cx="14" cy="14" r="9" class="wh-inner" />
+								<path d="M14 2v6M14 20v6M2 14h6M20 14h6" class="wh-outer" />
+								<path d="M14 2v6M14 20v6M2 14h6M20 14h6" class="wh-inner" />
+								<circle cx="14" cy="14" r="2.2" class="wh-dot" />
+							</svg>
+						</button>
+					{/if}
 				{/if}
 			{:else}
 				{#each items as it (it.key)}
@@ -660,6 +680,11 @@
 	.wheel-handle:focus-visible {
 		outline: 2px solid var(--desk-select-outer);
 		box-shadow: 0 0 0 4px var(--desk-select-inner);
+	}
+	.wheel-handle.passive {
+		pointer-events: none;
+		opacity: 0.45;
+		cursor: default;
 	}
 	.wheel-handle svg {
 		display: block;

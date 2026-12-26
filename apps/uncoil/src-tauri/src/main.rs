@@ -357,6 +357,23 @@ fn is_generic_name_stop(c: char) -> bool {
     c == '/' || c == '\\' || c.is_whitespace() || matches!(c, '"' | '\'' | ',' | ';' | ')' | ']' | '}')
 }
 
+fn is_extended_name_disallowed(c: char) -> bool {
+    is_generic_name_stop(c) || matches!(c, '(' | '[' | '{' | ':' | '=' | '<' | '>' | '|')
+}
+
+fn match_repeated_sep(s: &str, idx: usize, allow_backslash: bool) -> Option<usize> {
+    let bytes = s.as_bytes();
+    let mut end = idx;
+    while let Some(&b) = bytes.get(end) {
+        if b == b'/' || (allow_backslash && b == b'\\') {
+            end += 1;
+        } else {
+            break;
+        }
+    }
+    (end > idx).then_some(end)
+}
+
 fn sanitize_log_text_with_homes(input: &str, homes: &[&str]) -> String {
     let mut candidates: Vec<String> = Vec::new();
     for raw in homes {
@@ -424,19 +441,27 @@ fn sanitize_log_text_with_homes(input: &str, homes: &[&str]) -> String {
     let bytes = stage.as_bytes();
     let mut j = 0;
     while j < stage.len() {
-        let prev_ok = j == 0 || stage[..j].chars().next_back().is_none_or(|c| !c.is_ascii_alphanumeric());
-        let prefix_len = if prev_ok {
-            if bytes.get(j).is_some_and(u8::is_ascii_alphabetic)
-                && bytes.get(j + 1) == Some(&b':')
-                && matches!(bytes.get(j + 2), Some(b'\\') | Some(b'/'))
-                && stage.get(j + 3..j + 8).is_some_and(|s| s.eq_ignore_ascii_case("users"))
-                && matches!(bytes.get(j + 8), Some(b'\\') | Some(b'/'))
-            {
-                Some(9)
-            } else if stage.get(j..j + 7).is_some_and(|s| s.eq_ignore_ascii_case("/users/")) {
-                Some(7)
-            } else if stage.get(j..j + 6).is_some_and(|s| s.eq_ignore_ascii_case("/home/")) {
-                Some(6)
+        let prev_ch = if j == 0 { None } else { stage[..j].chars().next_back() };
+        let prev_ok = prev_ch.is_none_or(|c| !c.is_ascii_alphanumeric());
+        let prefix = if prev_ok {
+            if bytes.get(j).is_some_and(u8::is_ascii_alphabetic) && bytes.get(j + 1) == Some(&b':') {
+                if let Some(after_s1) = match_repeated_sep(&stage, j + 2, true) {
+                    if stage.get(after_s1..after_s1 + 5).is_some_and(|s| s.eq_ignore_ascii_case("users")) {
+                        match_repeated_sep(&stage, after_s1 + 5, true).map(|end| (end - j, true))
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            } else if let Some(after_s1) = match_repeated_sep(&stage, j, false) {
+                if stage.get(after_s1..after_s1 + 5).is_some_and(|s| s.eq_ignore_ascii_case("users")) {
+                    match_repeated_sep(&stage, after_s1 + 5, false).map(|end| (end - j, false))
+                } else if stage.get(after_s1..after_s1 + 4).is_some_and(|s| s.eq_ignore_ascii_case("home")) {
+                    match_repeated_sep(&stage, after_s1 + 4, false).map(|end| (end - j, false))
+                } else {
+                    None
+                }
             } else {
                 None
             }
@@ -444,7 +469,7 @@ fn sanitize_log_text_with_homes(input: &str, homes: &[&str]) -> String {
             None
         };
 
-        if let Some(plen) = prefix_len {
+        if let Some((plen, is_windows)) = prefix {
             let name_start = j + plen;
             let mut name_end = name_start;
             while name_end < stage.len() {
@@ -454,10 +479,45 @@ fn sanitize_log_text_with_homes(input: &str, homes: &[&str]) -> String {
                 }
                 name_end += ch.len_utf8();
             }
+            if name_end > name_start && bytes.get(name_end) == Some(&b' ') {
+                let open_quote = match prev_ch {
+                    Some('"') => Some('"'),
+                    Some('\'') => Some('\''),
+                    _ => None,
+                };
+                let mut peek = name_end;
+                let mut last_was_space = false;
+                let mut accepted = None;
+                while peek < stage.len() && peek - name_start <= 64 {
+                    let ch = stage[peek..].chars().next().expect("valid char boundary");
+                    if ch == ' ' {
+                        if last_was_space {
+                            break;
+                        }
+                        last_was_space = true;
+                        peek += 1;
+                        continue;
+                    }
+                    let is_sep = ch == '/' || (is_windows && ch == '\\');
+                    let is_close_quote = open_quote.is_some_and(|q| ch == q);
+                    if (is_sep || is_close_quote) && !last_was_space {
+                        accepted = Some(peek);
+                        break;
+                    }
+                    if is_extended_name_disallowed(ch) {
+                        break;
+                    }
+                    last_was_space = false;
+                    peek += ch.len_utf8();
+                }
+                if let Some(ext_end) = accepted {
+                    name_end = ext_end;
+                }
+            }
             if name_end > name_start {
-                if matches!(bytes.get(name_end), Some(b'/') | Some(b'\\')) {
+                if let Some(sep_end) = match_repeated_sep(&stage, name_end, is_windows) {
                     out.push_str("~/");
-                    j = name_end + 1;
+                    j = sep_end;
                 } else {
                     out.push('~');
                     j = name_end;
@@ -534,7 +594,6 @@ fn read_engine_log(max_lines: Option<usize>) -> Result<EngineLog, String> {
 #[cfg(target_os = "macos")]
 fn run_engine_control(action: EngineAction) -> Result<(), String> {
     const LAUNCHAGENT_LABEL: &str = "io.github.justinthevoid.uncoil.daemon";
-    let _ = action;
     let home = std::env::var_os("HOME")
         .map(std::path::PathBuf::from)
         .ok_or_else(|| "Could not determine your home folder to locate the LaunchAgent.".to_string())?;
@@ -561,7 +620,11 @@ fn run_engine_control(action: EngineAction) -> Result<(), String> {
         .map(|o| o.status.success())
         .unwrap_or(false);
     let out = if loaded {
-        std::process::Command::new("/bin/launchctl").args(["kickstart", "-k", &service]).output()
+        let args: &[&str] = match action {
+            EngineAction::Restart => &["kickstart", "-k", &service],
+            EngineAction::Start => &["kickstart", &service],
+        };
+        std::process::Command::new("/bin/launchctl").args(args).output()
     } else {
         let plist_str = plist.to_string_lossy().into_owned();
         std::process::Command::new("/bin/launchctl").args(["bootstrap", &domain, &plist_str]).output()
@@ -980,6 +1043,15 @@ mod tests {
         assert_eq!(s("prefix /Users/alice/foo", &["/Users/al"]), "prefix ~/foo");
         assert_eq!(s("plain /Users/alice", &["/Users/alice"]), "plain ~");
         assert_eq!(s("quoted \"/home/dev\"", &[]), "quoted \"~\"");
+        assert_eq!(
+            s("/Users/Jane Doe/Library/Application Support/uncoil/config.json", &[]),
+            "~/Library/Application Support/uncoil/config.json"
+        );
+        assert_eq!(s(r"C:\\Users\\Bob\\AppData\\file.txt", &[]), r"~/AppData\\file.txt");
+        assert_eq!(s(r"C:\\Users\\Jane Doe\\AppData\\file.txt", &[]), r"~/AppData\\file.txt");
+        assert_eq!(s("quoted \"/Users/Jane Doe\"", &[]), "quoted \"~\"");
+        assert_eq!(s("see /Users/alice and /tmp/foo", &[]), "see ~ and /tmp/foo");
+        assert_eq!(s("loaded /Users/alice (read/write)", &[]), "loaded ~ (read/write)");
         assert_eq!(s("café — opened Razer Test (00AA, wired) ✓", &[]), "café — opened Razer Test (00AA, wired) ✓");
     }
 

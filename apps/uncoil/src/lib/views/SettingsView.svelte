@@ -38,7 +38,15 @@
 		return null;
 	}
 
-	type DeviceDraft = { key: number; match: string; mode: string; ram: boolean; matchError: string | null; modeError: string | null };
+	type DeviceDraft = {
+		key: number;
+		match: string;
+		mode: string;
+		ram: boolean;
+		matchError: string | null;
+		modeError: string | null;
+		saved: { match: string; mode: string; ram?: boolean } | null;
+	};
 	let nextDraftKey = 1;
 	let lastSyncedDevicesJson = '';
 	let deviceDrafts = $state<DeviceDraft[]>([]);
@@ -63,16 +71,21 @@
 			mode: item.mode,
 			ram: item.ram === true,
 			matchError: openRgbNameProblem(item.match, 'Device name match'),
-			modeError: openRgbNameProblem(item.mode, 'Hardware mode')
+			modeError: openRgbNameProblem(item.mode, 'Hardware mode'),
+			saved: toDeviceEntry({ match: item.match, mode: item.mode, ram: item.ram === true })
 		}));
 	});
 
 	function commitValidDrafts() {
-		const valid = deviceDrafts
-			.filter((row) => !openRgbNameProblem(row.match, 'Device name match') && !openRgbNameProblem(row.mode, 'Hardware mode'))
-			.map(toDeviceEntry);
-		lastSyncedDevicesJson = JSON.stringify(valid);
-		config.openrgb = { ...(config.openrgb ?? { devices: [] }), devices: valid };
+		const nextDevices = deviceDrafts
+			.map((row) =>
+				!openRgbNameProblem(row.match, 'Device name match') && !openRgbNameProblem(row.mode, 'Hardware mode')
+					? toDeviceEntry(row)
+					: row.saved
+			)
+			.filter((entry): entry is { match: string; mode: string; ram?: boolean } => entry !== null);
+		lastSyncedDevicesJson = JSON.stringify(nextDevices);
+		config.openrgb = { ...(config.openrgb ?? { devices: [] }), devices: nextDevices };
 	}
 
 	function updateDraft(index: number, patch: Partial<Pick<DeviceDraft, 'match' | 'mode' | 'ram'>>) {
@@ -84,6 +97,7 @@
 		row.matchError = openRgbNameProblem(row.match, 'Device name match');
 		row.modeError = openRgbNameProblem(row.mode, 'Hardware mode');
 		if (!row.matchError && !row.modeError) {
+			row.saved = toDeviceEntry(row);
 			commitValidDrafts();
 		}
 	}
@@ -101,20 +115,16 @@
 		newModeError = modeErr;
 		if (mErr || modeErr) return;
 		const entry = toDeviceEntry({ match: newMatch, mode: newMode, ram: newRam });
-		const currentValid = deviceDrafts
-			.filter((row) => !openRgbNameProblem(row.match, 'Device name match') && !openRgbNameProblem(row.mode, 'Hardware mode'))
-			.map(toDeviceEntry);
-		const nextDevices = [...currentValid, entry];
-		lastSyncedDevicesJson = JSON.stringify(nextDevices);
 		deviceDrafts.push({
 			key: nextDraftKey++,
 			match: entry.match,
 			mode: entry.mode,
 			ram: entry.ram === true,
 			matchError: null,
-			modeError: null
+			modeError: null,
+			saved: entry
 		});
-		config.openrgb = { ...(config.openrgb ?? { devices: [] }), devices: nextDevices };
+		commitValidDrafts();
 		newMatch = '';
 		newMode = '';
 		newRam = false;

@@ -427,6 +427,10 @@
 	const wheelCenter = $derived<[number, number] | null>(layer?.effect.kind === 'wheel' ? layer.effect.center : null);
 	function handleWheelCenter(next: [number, number] | null) {
 		if (!layer || layer.effect.kind !== 'wheel') return;
+		const sameCenter =
+			(next === null && wheelCenter === null) ||
+			(next !== null && wheelCenter !== null && next[0] === wheelCenter[0] && next[1] === wheelCenter[1]);
+		if (sameCenter) return;
 		recordConfigChange('wheel-center');
 		layer.effect.center = next ? [next[0], next[1]] : null;
 	}
