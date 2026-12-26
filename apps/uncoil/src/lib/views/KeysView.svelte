@@ -48,7 +48,7 @@
 
 	type StagedKeyEdit =
 		| { kind: 'set'; spec: string; key: KeyMapping }
-		| { kind: 'reset'; key: KeyMapping };
+		| { kind: 'reset'; key: KeyMapping; target: string | null };
 
 	let { config, deviceId }: { config: Config; deviceId: string } = $props();
 	const isMac = typeof navigator !== 'undefined' && /Mac/i.test(navigator.userAgent);
@@ -297,18 +297,11 @@
 	}
 	function stagedTargetLabel(edit: StagedKeyEdit): string {
 		if (edit.kind === 'set') return actionName(edit.spec, describeFunction(edit.spec, deviceId), deviceId);
-		if (edit.key.has_original) {
-			return edit.key.original_function
-				? actionName(edit.key.original_function, describeFunction(edit.key.original_function, deviceId), deviceId)
-				: 'Recorded original';
-		}
-		if (edit.key.default_function) {
-			return actionName(edit.key.default_function, describeFunction(edit.key.default_function, deviceId), deviceId);
-		}
-		return 'Original setting';
+		if (edit.target !== null) return actionName(edit.target, describeFunction(edit.target, deviceId), deviceId);
+		return edit.key.has_original ? 'Recorded original' : 'Original setting';
 	}
 	function stagedDisplaySpec(edit: StagedKeyEdit): string | null {
-		return edit.kind === 'set' ? edit.spec : resetTargetSpec(edit.key);
+		return edit.kind === 'set' ? edit.spec : edit.target;
 	}
 	function stagedShortLabel(edit: StagedKeyEdit): string {
 		const s = stagedDisplaySpec(edit);
@@ -463,10 +456,10 @@
 
 	function stageRestore() {
 		if (!selected || !canRestore || restoreBlockedByLeftClickGuard) return;
-		const next = new Map(staged);
-		next.set(selected.key, { kind: 'reset', key: selected });
-		staged = next;
 		const target = resetTargetSpec(selected);
+		const next = new Map(staged);
+		next.set(selected.key, { kind: 'reset', key: selected, target });
+		staged = next;
 		if (target) draft = parseSpec(target);
 	}
 
@@ -859,9 +852,10 @@
 					continue;
 				}
 
-				const cmd = edit.kind === 'set' ? 'keymap.set' : 'keymap.reset';
+				const pinnedSpec = edit.kind === 'set' ? edit.spec : edit.target;
+				const cmd = pinnedSpec !== null ? 'keymap.set' : 'keymap.reset';
 				const args: Record<string, unknown> = { key: `#${live.key}`, layer: currentLayer, profile, write: true };
-				if (edit.kind === 'set') args.function = edit.spec;
+				if (pinnedSpec !== null) args.function = pinnedSpec;
 
 				try {
 					const r = await daemon<WriteResult<KeyMapping>>(cmd, id, args);
@@ -914,7 +908,7 @@
 				if (stillStaged?.kind === 'set') {
 					draft = parseSpec(stillStaged.spec);
 				} else if (stillStaged?.kind === 'reset' && updated) {
-					draft = parseSpec(resetTargetSpec(updated) ?? updated.function);
+					draft = parseSpec(stillStaged.target ?? resetTargetSpec(updated) ?? updated.function);
 				} else if (updated) {
 					draft = parseSpec(updated.function);
 				}

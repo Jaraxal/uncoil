@@ -184,6 +184,7 @@
 	const current = $derived<LayerEffect | null>(shared && !shared.mixed ? shared.effect : null);
 	const targetKey = $derived(target.kind === 'devices' ? `devices:${[...target.ids].toSorted().join(',')}` : target.kind);
 	const customZone = $derived(zoned && hasCustomZone(config, target));
+	const lightsBlocked = $derived(zoned && !canEnsureZone(config, { kind: 'lights' }));
 	let zoneLimitNote = $state<string | null>(null);
 	$effect(() => {
 		void targetKey;
@@ -289,15 +290,22 @@
 		if (!z) return;
 		z.mask = paint(z.mask, light, add);
 	}
-	function toggleSingleLight(light: Light) {
+	function toggleSingleLight(light: Light, input?: HTMLInputElement) {
 		const existing = zoneFor(config, { kind: 'lights' });
 		const curLights = existing ? lightsOf(existing.mask) : [];
-		const add = !hasLight({ kind: 'lights', lights: curLights }, light);
-		if (!canEditTarget({ kind: 'lights' })) return;
+		const currentlyOn = hasLight({ kind: 'lights', lights: curLights }, light);
+		const add = !currentlyOn;
+		if (!canEditTarget({ kind: 'lights' })) {
+			if (input) input.checked = currentlyOn;
+			return;
+		}
 		replacedStudio = false;
 		recordConfigChange();
 		const z = ensureZoneForEdit(config, { kind: 'lights' }, name);
-		if (!z) return;
+		if (!z) {
+			if (input) input.checked = currentlyOn;
+			return;
+		}
 		z.mask = paint(z.mask, light, add);
 	}
 	function handleMarquee(lights: Light[], mode: 'replace' | 'add' | 'subtract') {
@@ -761,30 +769,43 @@
 		URL.revokeObjectURL(url);
 	}
 
-	function exportScene(scene: LightingScene) {
-		closeSceneMenu();
-		const json = exportScenesJson([scene]);
+	function downloadValidatedScenes(filename: string, list: LightingScene[], multi: boolean) {
+		const json = exportScenesJson(list);
 		if (new TextEncoder().encode(json).length > MAX_IMPORT_BYTES) {
-			sceneNotice = { warn: true, text: 'This scene exceeds the 16 MB export/import limit.' };
+			sceneNotice = {
+				warn: true,
+				text: multi
+					? 'Export exceeds the 16 MB import limit. Export scenes individually instead.'
+					: 'This scene exceeds the 16 MB export/import limit.'
+			};
 			return;
 		}
+		try {
+			parseImportedScenes(json, deskIds, []);
+		} catch (e) {
+			sceneNotice = {
+				warn: true,
+				text: `Couldn’t export a reimportable scene file: ${e instanceof Error ? e.message : String(e)}`
+			};
+			return;
+		}
+		triggerDownload(filename, json);
+	}
+
+	function exportScene(scene: LightingScene) {
+		closeSceneMenu();
 		const slug =
 			scene.name
 				.toLowerCase()
 				.replace(/[^a-z0-9]+/g, '-')
 				.replace(/^-+|-+$/g, '')
 				.slice(0, 48) || 'scene';
-		triggerDownload(`${slug}.json`, json);
+		downloadValidatedScenes(`${slug}.json`, [scene], false);
 	}
 
 	function exportAllScenes() {
 		if (!scenes.length) return;
-		const json = exportScenesJson(scenes);
-		if (new TextEncoder().encode(json).length > MAX_IMPORT_BYTES) {
-			sceneNotice = { warn: true, text: 'Export exceeds the 16 MB import limit. Export scenes individually instead.' };
-			return;
-		}
-		triggerDownload('uncoil-scenes.json', json);
+		downloadValidatedScenes('uncoil-scenes.json', scenes, true);
 	}
 
 	function openImportForm() {
@@ -987,11 +1008,14 @@
 				{/if}
 				<div class="pick-presets">
 					{#each availablePresets as p (p.id)}
-						<button type="button" class="mini-chip" aria-pressed={presetActive(p.id)} onclick={() => applyPreset(p.id)}>{p.label}</button>
+						<button type="button" class="mini-chip" disabled={lightsBlocked} aria-pressed={presetActive(p.id)} onclick={() => applyPreset(p.id)}>{p.label}</button>
 					{/each}
-					<button type="button" class="mini-chip" onclick={handleInvertLights}>Invert</button>
+					<button type="button" class="mini-chip" disabled={lightsBlocked} onclick={handleInvertLights}>Invert</button>
 					<button type="button" class="mini-chip" disabled={!zone || !lightsOf(zone.mask).length} onclick={handleClearLights}>Clear</button>
 				</div>
+				{#if lightsBlocked}
+					<p class="note" role="status">Maximum of 64 layers reached. Open Studio to remove or combine layers first.</p>
+				{/if}
 				{#if pickableDevices.length > 0}
 					<details class="pick-light-list">
 						<summary>Pick lights from a list ({zone ? lightsOf(zone.mask).length : 0} selected)</summary>
@@ -1004,8 +1028,9 @@
 											<label class="pick-light-check">
 												<input
 													type="checkbox"
+													disabled={lightsBlocked}
 													checked={zone ? hasLight(zone.mask, [d.id, s.name]) : false}
-													onchange={() => toggleSingleLight([d.id, s.name])}
+													onchange={(e) => toggleSingleLight([d.id, s.name], e.currentTarget)}
 												/>
 												<span>{s.name}</span>
 											</label>
