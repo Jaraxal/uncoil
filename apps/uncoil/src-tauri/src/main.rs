@@ -76,11 +76,78 @@ fn get_config(seen: tauri::State<ConfigSeen>) -> Result<Config, String> {
 struct CloseTracker {
     closing: bool,
     acked: bool,
+    exit_app: bool,
     epoch: u64,
 }
 
 #[derive(Default)]
 struct CloseState(Mutex<CloseTracker>);
+
+fn request_close_or_quit<R: tauri::Runtime>(app: &tauri::AppHandle<R>, exit_app: bool) {
+    use tauri::{Emitter, Manager};
+    let Some(window) = app.get_webview_window("main") else {
+        if exit_app {
+            app.exit(0);
+        }
+        return;
+    };
+    let epoch = {
+        let state = app.state::<CloseState>();
+        let Ok(mut s) = state.0.lock() else { return };
+        if s.closing {
+            s.exit_app |= exit_app;
+            return;
+        }
+        s.closing = true;
+        s.acked = false;
+        s.exit_app = exit_app;
+        s.epoch = s.epoch.wrapping_add(1);
+        s.epoch
+    };
+    if window.emit("flush-save", ()).is_err() {
+        let _ = window.destroy();
+        if exit_app {
+            app.exit(0);
+        }
+        return;
+    }
+    let app_handle = app.clone();
+    let win = window.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        let (destroy_now, exit_now, wait_quit) = app_handle
+            .state::<CloseState>()
+            .0
+            .lock()
+            .map(|s| {
+                let active = s.closing && s.epoch == epoch && !s.acked;
+                let still_quitting = s.closing && s.epoch == epoch && s.exit_app;
+                (active, active && s.exit_app, still_quitting)
+            })
+            .unwrap_or((false, false, false));
+        if destroy_now {
+            let _ = win.destroy();
+            if exit_now {
+                app_handle.exit(0);
+            }
+            return;
+        }
+        if wait_quit {
+            std::thread::sleep(std::time::Duration::from_millis(3500));
+            let force_exit =
+                app_handle.state::<CloseState>().0.lock().is_ok_and(|s| s.closing && s.epoch == epoch && s.exit_app);
+            if force_exit {
+                let _ = win.destroy();
+                app_handle.exit(0);
+            }
+        }
+    });
+}
+
+/// Request a graceful app quit from the tray, running the same `flush-save` handshake as closing the window.
+pub fn request_quit<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    request_close_or_quit(app, true);
+}
 
 #[tauri::command]
 fn ack_close(close: tauri::State<CloseState>) {
@@ -91,15 +158,32 @@ fn ack_close(close: tauri::State<CloseState>) {
 
 #[tauri::command]
 fn finish_close(window: tauri::WebviewWindow, close: tauri::State<CloseState>, allow: Option<bool>) {
-    if let Ok(mut s) = close.0.lock() {
+    use tauri::Manager;
+    let (should_exit, was_quit) = {
+        let Ok(mut s) = close.0.lock() else { return };
         s.acked = true;
+        let was_quit = s.exit_app;
         if allow == Some(false) {
             s.closing = false;
-            return;
+            s.exit_app = false;
+            (false, was_quit)
+        } else {
+            s.closing = true;
+            s.exit_app = false;
+            (was_quit, was_quit)
         }
-        s.closing = true;
+    };
+    if allow == Some(false) {
+        if was_quit {
+            tray::open_window(window.app_handle());
+        }
+        return;
     }
+    let app = window.app_handle().clone();
     let _ = window.destroy();
+    if should_exit {
+        app.exit(0);
+    }
 }
 
 #[tauri::command]
@@ -115,11 +199,13 @@ fn save_config(
     if force != Some(true) && seen.as_ref().is_some_and(|s| *s != now) {
         return Err("config.json was changed outside the app. Keep your changes or reload the file.".into());
     }
-    // The tray remembers the effect being left, so its menu can switch back to the same settings.
-    let old = Config::load_reporting().0.effect;
-    if tray::kind_of(&old) != tray::kind_of(&config.effect) {
-        app.state::<tray::TrayState>().remember(&old);
+    // The tray remembers the effect and non-zero brightness being left, so its menu can restore them.
+    let old = Config::load_reporting().0;
+    let tray_state = app.state::<tray::TrayState>();
+    if tray::kind_of(&old.effect) != tray::kind_of(&config.effect) {
+        tray_state.remember(&old.effect);
     }
+    tray_state.remember_brightness(old.brightness);
     config.save().map_err(|e| format!("could not save {}: {e}", Config::path().display()))?;
     *seen = Some(config_text());
     drop(seen);
@@ -211,12 +297,28 @@ fn preview_frame(
         .collect()
 }
 
-#[tauri::command]
-fn get_status() -> Option<Status> {
+fn read_status() -> Option<Status> {
     let text = std::fs::read_to_string(Status::path()).ok()?;
     let status: Status = serde_json::from_str(&text).ok()?;
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     (now.saturating_sub(status.updated_unix) <= STATUS_STALE_S).then_some(status)
+}
+
+/// True when the daemon's status file exists and is fresh.
+pub fn status_running() -> bool {
+    read_status().is_some()
+}
+
+#[tauri::command]
+fn get_status(app: tauri::AppHandle) -> Option<Status> {
+    let status = read_status();
+    tray::sync_engine_status(&app, status.is_some());
+    status
+}
+
+#[tauri::command]
+fn get_battery_readings(cache: tauri::State<battery::BatteryCache>) -> Vec<battery::BatteryReading> {
+    cache.list()
 }
 
 /// A failed `daemon` call, as the UI gets it: plain words, the daemon's code if it gave one
@@ -305,6 +407,7 @@ fn main() {
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, Some(vec![TRAY_ARG])))
         .manage(AppState { settings: Mutex::new(AppSettings::load()) })
+        .manage(battery::BatteryCache::default())
         .manage(tray::TrayState::default())
         .manage(ConfigSeen::default())
         .manage(CloseState::default())
@@ -323,38 +426,14 @@ fn main() {
         })
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                use tauri::{Emitter, Manager};
+                use tauri::Manager;
                 let hide = window.app_handle().state::<AppState>().settings.lock().is_ok_and(|s| s.hide_on_close());
                 api.prevent_close();
                 if hide {
                     let _ = window.hide();
                     return;
                 }
-                let epoch = {
-                    let state = window.app_handle().state::<CloseState>();
-                    let Ok(mut s) = state.0.lock() else { return };
-                    if s.closing {
-                        return;
-                    }
-                    s.closing = true;
-                    s.acked = false;
-                    s.epoch = s.epoch.wrapping_add(1);
-                    s.epoch
-                };
-                let _ = window.emit("flush-save", ());
-                let win = window.clone();
-                std::thread::spawn(move || {
-                    std::thread::sleep(std::time::Duration::from_millis(1500));
-                    let should_destroy = win
-                        .app_handle()
-                        .state::<CloseState>()
-                        .0
-                        .lock()
-                        .is_ok_and(|s| s.closing && s.epoch == epoch && !s.acked);
-                    if should_destroy {
-                        let _ = win.destroy();
-                    }
-                });
+                request_close_or_quit(window.app_handle(), false);
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -363,6 +442,7 @@ fn main() {
             get_desk,
             preview_frame,
             get_status,
+            get_battery_readings,
             daemon,
             get_app_settings,
             save_app_settings,

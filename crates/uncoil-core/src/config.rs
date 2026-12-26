@@ -7,6 +7,18 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
 
+/// A saved lighting preset (effect, brightness and saturation), stored in `config.json`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LightingScene {
+    pub id: String,
+    pub name: String,
+    pub effect: Effect,
+    pub brightness: f32,
+    pub saturation: f32,
+    #[serde(default)]
+    pub pinned_to_tray: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -24,6 +36,9 @@ pub struct Config {
     pub openrgb_hardware_rainbow: bool,
     /// What uncoil does with OpenRGB (motherboard, GPU, RAM). Off by default, with no built-in device list.
     pub openrgb: OpenRgb,
+    /// Named lighting presets the GUI and tray can save and switch between.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scenes: Vec<LightingScene>,
 }
 
 /// How uncoil uses OpenRGB for the PC's other lighting.
@@ -161,6 +176,7 @@ impl Default for Config {
             desk: HashMap::new(),
             openrgb_hardware_rainbow: false,
             openrgb: OpenRgb::default(),
+            scenes: Vec::new(),
         }
     }
 }
@@ -431,5 +447,54 @@ mod tests {
         ] {
             assert!(d(n, m).problem().is_some(), "{n:?} / {m:?}");
         }
+    }
+
+    #[test]
+    fn default_config_omits_scenes() {
+        let c = Config::default();
+        assert!(c.scenes.is_empty());
+        let json = serde_json::to_value(&c).unwrap();
+        assert!(json.get("scenes").is_none());
+    }
+
+    #[test]
+    fn scenes_round_trip_and_default_pinned_to_tray() {
+        let src = r#"{
+            "scenes": [
+                {
+                    "id": "amber-desk-a1b2c3d4",
+                    "name": "Amber desk",
+                    "effect": { "kind": "static", "color": [224, 163, 62] },
+                    "brightness": 0.75,
+                    "saturation": 1.0,
+                    "pinned_to_tray": true
+                },
+                {
+                    "id": "night-studio-e5f60718",
+                    "name": "Night studio",
+                    "effect": {
+                        "kind": "studio",
+                        "layers": [
+                            {
+                                "name": "Base",
+                                "enabled": true,
+                                "opacity": 1.0,
+                                "effect": { "kind": "off" },
+                                "mask": { "kind": "all" }
+                            }
+                        ]
+                    },
+                    "brightness": 0.4,
+                    "saturation": 0.8
+                }
+            ]
+        }"#;
+        let parsed: Config = serde_json::from_str(src).unwrap();
+        assert_eq!(parsed.scenes.len(), 2);
+        assert!(parsed.scenes[0].pinned_to_tray);
+        assert!(!parsed.scenes[1].pinned_to_tray);
+        let serialized = serde_json::to_string(&parsed).unwrap();
+        let reparsed: Config = serde_json::from_str(&serialized).unwrap();
+        assert_eq!(reparsed, parsed);
     }
 }

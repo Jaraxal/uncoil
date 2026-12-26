@@ -152,6 +152,10 @@ export async function mockInvoke<T>(cmd: string, args: Record<string, unknown> =
 		}
 		case 'get_status':
 			return status() as T;
+		case 'get_battery_readings': {
+			const { mockBatteryReadings } = await import('./daemon');
+			return mockBatteryReadings() as T;
+		}
 		case 'get_app_settings':
 			return structuredClone(appSettings) as T;
 		case 'save_app_settings':

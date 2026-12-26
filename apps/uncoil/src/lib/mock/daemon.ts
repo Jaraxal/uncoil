@@ -31,7 +31,7 @@ import infoKeyboard from './daemon/info-keyboard.json';
 import infoHuntsman from './daemon/info-huntsman.json';
 import infoMouse from './daemon/info-mouse.json';
 import infoDeathAdder from './daemon/info-deathadder.json';
-import type { ActuationDump, Capabilities, DeviceDetails, DeviceInfo, DialState, Dpi, Feature, FeatureCheck, KeyActuation, KeyMapping, Layer, OledState, PerformanceState, PowerState, ScrollState } from '../types';
+import type { ActuationDump, BatteryReading, Capabilities, DeviceDetails, DeviceInfo, DialState, Dpi, Feature, FeatureCheck, KeyActuation, KeyMapping, Layer, OledState, PerformanceState, PowerState, ScrollState } from '../types';
 import { describeFunction } from '../keys';
 import type { DaemonFailure, ErrorCode } from '../api';
 
@@ -172,6 +172,24 @@ function findKey(dev: string, profile: number, layer: Layer, key: string): KeyMa
 
 export function clearMockHwEffects() {
 	for (const d of state.devices) d.hw_effect = null;
+}
+
+export function mockBatteryReadings(): BatteryReading[] {
+	const now = Math.floor(Date.now() / 1000);
+	const list: BatteryReading[] = [];
+	for (const d of state.devices) {
+		const p = state.power[d.id];
+		if (!p) continue;
+		list.push({
+			id: d.id,
+			name: d.name,
+			battery_pct: p.battery_pct,
+			charging: p.charging,
+			updated_unix: now
+		});
+	}
+	list.sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+	return list;
 }
 
 export async function mockDaemon(cmd: string, device: string | null, args: Record<string, unknown> = {}): Promise<unknown> {

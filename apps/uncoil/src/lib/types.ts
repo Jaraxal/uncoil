@@ -95,6 +95,15 @@ export interface Placement {
 	y: number;
 }
 
+export interface LightingScene {
+	id: string;
+	name: string;
+	effect: Effect;
+	brightness: number;
+	saturation: number;
+	pinned_to_tray: boolean;
+}
+
 export interface Config {
 	effect: Effect;
 	brightness: number;
@@ -105,6 +114,8 @@ export interface Config {
 	/** Older configs: `true` means `openrgb.mode = "hardware"`. Kept while the engine still reads it. */
 	openrgb_hardware_rainbow?: boolean;
 	openrgb?: OpenRgbConfig;
+	/** Saved lighting presets (omitted from JSON when empty so `Config::default()` stays unchanged). */
+	scenes?: LightingScene[];
 }
 
 /** How uncoil uses OpenRGB for the PC's other lighting (motherboard, RAM, GPU). */
@@ -414,6 +425,15 @@ export interface PerformanceState {
 	poll_hz: number | null;
 	/** [] when the polling rate can't be changed. */
 	poll_rates: number[];
+}
+
+/** Cached wireless battery reading from the app's background battery monitor (src-tauri `battery::BatteryReading`). */
+export interface BatteryReading {
+	id: string;
+	name: string;
+	battery_pct: number | null;
+	charging: boolean | null;
+	updated_unix: number;
 }
 
 /** `power.get`. */

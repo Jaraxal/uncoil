@@ -1,10 +1,10 @@
 <script lang="ts">
 	import { onMount, untrack, type Component } from 'svelte';
 	import { fade } from 'svelte/transition';
-	import { BatteryMedium, Bell, ChevronDown, CircleDot, Cpu, X, Gauge, Info, Layers, Keyboard as KeyboardIcon, LayoutGrid, Lightbulb, Monitor, Mouse, Palette, RectangleHorizontal, Settings as SettingsIcon, SlidersVertical } from '@lucide/svelte';
+	import { BatteryMedium, Bell, ChevronDown, CircleDot, Cpu, X, Gauge, Info, Layers, Keyboard as KeyboardIcon, LayoutGrid, Lightbulb, Monitor, Mouse, Palette, RectangleHorizontal, Settings as SettingsIcon, SlidersVertical, Zap } from '@lucide/svelte';
 	import { app, connectedIds, deskSources, flushSave, hasPendingSave, loadConfig, pollStatus, reloadConfig, retrySave, saveState, scheduleSave } from '#lib/state.svelte.ts';
-	import { daemon, getAppSettings, getDesk, inTauri, onConfigChanged } from '#lib/api.ts';
-	import { clearHwEffects, pipe, loadDevices, shortName } from '#lib/daemon.svelte.ts';
+	import { daemon, getAppSettings, getDesk, inTauri, onBatteryUpdated, onConfigChanged } from '#lib/api.ts';
+	import { batteryFor, clearHwEffects, pipe, loadBatteries, loadDevices, shortName } from '#lib/daemon.svelte.ts';
 	import { PAGES, type PageId } from '#lib/pages.ts';
 	import { ms } from '#lib/motion.ts';
 	import LightingView from '#lib/views/LightingView.svelte';
@@ -120,8 +120,13 @@
 	);
 
 	const shortcutHint = (slot: number) => (slot >= 1 && slot <= 9 ? (isMac ? ` (⌘${slot})` : ` (Ctrl+${slot})`) : '');
+	function batteryLabel(pct: number, charging: boolean | null): string {
+		return charging ? `${pct}% charging` : `${pct}% battery`;
+	}
 	function tabTitle(d: Tab, index: number): string {
-		const base = `${d.name}${shortcutHint(index + 2)}`;
+		const bat = live(d.id) ? batteryFor(d.id) : null;
+		const batText = bat && bat.battery_pct !== null ? ` · ${batteryLabel(bat.battery_pct, bat.charging)}` : '';
+		const base = `${d.name}${batText}${shortcutHint(index + 2)}`;
 		return d.info?.support === 'experimental' ? `${base} — ${EXPERIMENTAL}: ${EXPERIMENTAL_TEXT}` : base;
 	}
 
@@ -149,7 +154,15 @@
 		};
 	}
 
-	const tabSig = $derived(displayTabs.map((d) => `${d.id}:${shortName(d.name)}`).join('|'));
+	const tabSig = $derived(
+		displayTabs
+			.map((d) => {
+				const bat = live(d.id) ? batteryFor(d.id) : null;
+				const batKey = bat && bat.battery_pct !== null ? `${bat.battery_pct}${bat.charging ? 'c' : ''}` : '';
+				return `${d.id}:${shortName(d.name)}:${batKey}`;
+			})
+			.join('|')
+	);
 	$effect(() => {
 		tabSig;
 		const raf = requestAnimationFrame(measureTabs);
@@ -218,19 +231,21 @@
 		if (tab !== 'desk' && tab !== 'settings' && !activeDevice) openTab('desk');
 	});
 
-	// Keep pipe.devices in sync with hot-plug/unplug and daemon restarts.
+	// Keep pipe.devices and cached battery readings in sync with hot-plug/unplug and daemon restarts.
 	const connKey = $derived(`${app.status ? '1' : '0'}:${connectedIds().join(',')}`);
 	$effect(() => {
 		connKey;
 		if (!app.statusKnown) return;
 		if (!app.status) {
 			pipe.devices = [];
+			pipe.batteries = [];
 			pipe.loaded = true;
 			pipe.unreachable = true;
 			return;
 		}
 		untrack(() => {
 			loadDevices();
+			loadBatteries();
 		});
 	});
 
@@ -298,6 +313,13 @@
 			if (alive) unlistenConfig = u;
 			else u();
 		});
+		let unlistenBattery: (() => void) | undefined;
+		onBatteryUpdated(() => {
+			if (app.status) void loadBatteries();
+		}).then((u) => {
+			if (alive) unlistenBattery = u;
+			else u();
+		});
 		let unlistenFlush: (() => void) | undefined;
 		if (inTauri) {
 			Promise.all([import('@tauri-apps/api/event'), import('@tauri-apps/api/core')]).then(([{ listen }, { invoke }]) => {
@@ -319,6 +341,7 @@
 			window.removeEventListener('pagehide', onUnload);
 			window.removeEventListener('beforeunload', onUnload);
 			unlistenConfig?.();
+			unlistenBattery?.();
 			unlistenFlush?.();
 		};
 	});
@@ -399,8 +422,14 @@
 				{#each tabLayout.visible as item (item.tab.id)}
 					{@const d = item.tab}
 					{@const Icon = kindIcon[d.kind]}
+					{@const bat = live(d.id) ? batteryFor(d.id) : null}
 					<button type="button" class="tab" aria-current={tab === d.id ? 'page' : undefined} title={tabTitle(d, item.index)} onclick={() => openTab(d.id)}>
 						<Icon size={16} strokeWidth={1.75} /><span class="tab-name">{shortName(d.name)}</span>
+						{#if bat && bat.battery_pct !== null}
+							<span class="bat num" class:low={bat.battery_pct < 20 && bat.charging !== true} aria-label={batteryLabel(bat.battery_pct, bat.charging)}>
+								{#if bat.charging === true}<Zap size={10} strokeWidth={2.2} aria-hidden="true" />{/if}{bat.battery_pct}%
+							</span>
+						{/if}
 						<span class="dot" class:on={live(d.id)} class:unknown={!app.status} aria-label={!app.status ? 'Engine not running' : live(d.id) ? 'Connected' : 'Not connected'}></span>
 					</button>
 				{/each}
@@ -424,10 +453,16 @@
 							{#each tabLayout.overflow as item (item.tab.id)}
 								{@const d = item.tab}
 								{@const Icon = kindIcon[d.kind]}
+								{@const bat = live(d.id) ? batteryFor(d.id) : null}
 								{@const hint = shortcutHint(item.index + 2).trim()}
 								<button type="button" class="more-item" title={tabTitle(d, item.index)} onclick={() => openTab(d.id)}>
 									<Icon size={16} strokeWidth={1.75} />
 									<span class="tab-name">{shortName(d.name)}</span>
+									{#if bat && bat.battery_pct !== null}
+										<span class="bat num" class:low={bat.battery_pct < 20 && bat.charging !== true} aria-label={batteryLabel(bat.battery_pct, bat.charging)}>
+											{#if bat.charging === true}<Zap size={10} strokeWidth={2.2} aria-hidden="true" />{/if}{bat.battery_pct}%
+										</span>
+									{/if}
 									{#if hint}<span class="shortcut">{hint}</span>{/if}
 									<span class="dot" class:on={live(d.id)} class:unknown={!app.status} aria-label={!app.status ? 'Engine not running' : live(d.id) ? 'Connected' : 'Not connected'}></span>
 								</button>
@@ -442,7 +477,16 @@
 			<span class="tab more-btn" bind:this={moreMeasureEl}><span>More (9)</span><ChevronDown size={14} strokeWidth={1.75} /></span>
 			{#each displayTabs as d, i (d.id)}
 				{@const Icon = kindIcon[d.kind]}
-				<span class="tab" bind:this={deviceMeasureEls[i]}><Icon size={16} strokeWidth={1.75} /><span>{shortName(d.name)}</span><span class="dot"></span></span>
+				{@const bat = live(d.id) ? batteryFor(d.id) : null}
+				<span class="tab" bind:this={deviceMeasureEls[i]}>
+					<Icon size={16} strokeWidth={1.75} /><span>{shortName(d.name)}</span>
+					{#if bat && bat.battery_pct !== null}
+						<span class="bat num">
+							{#if bat.charging === true}<Zap size={10} strokeWidth={2.2} aria-hidden="true" />{/if}{bat.battery_pct}%
+						</span>
+					{/if}
+					<span class="dot"></span>
+				</span>
 			{/each}
 		</div>
 		<div class="right">
@@ -708,6 +752,26 @@
 	.tab[aria-current='page'] {
 		background: var(--color-surface-2);
 		color: var(--color-ink);
+	}
+	.bat {
+		display: inline-flex;
+		align-items: center;
+		gap: 2px;
+		flex: none;
+		height: 18px;
+		padding: 0 5px;
+		border: var(--hair);
+		border-radius: var(--radius-sm);
+		background: var(--color-surface);
+		color: var(--color-ink-2);
+		font-size: 11px;
+		font-weight: 500;
+		line-height: 1;
+	}
+	.bat.low {
+		border-color: var(--color-warn);
+		color: var(--color-warn);
+		font-weight: 600;
 	}
 	.dot {
 		width: 7px;

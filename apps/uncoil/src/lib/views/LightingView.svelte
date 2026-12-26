@@ -1,7 +1,25 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { fade } from 'svelte/transition';
-	import { ChevronRight, Layers, Paintbrush, Redo2, RotateCcw, Undo2, X } from '@lucide/svelte';
+	import {
+		BookmarkPlus,
+		ChevronRight,
+		Copy,
+		Download,
+		Ellipsis,
+		Layers,
+		Paintbrush,
+		Pencil,
+		Pin,
+		PinOff,
+		Redo2,
+		RefreshCw,
+		RotateCcw,
+		Trash2,
+		Undo2,
+		Upload,
+		X
+	} from '@lucide/svelte';
 	import { ms } from '#lib/motion.ts';
 	import Workspace from '#lib/components/Workspace.svelte';
 	import { pageTitle } from '#lib/pages.ts';
@@ -11,6 +29,14 @@
 	import Slider from '#lib/components/Slider.svelte';
 	import Toggle from '#lib/components/Toggle.svelte';
 	import { EFFECTS, effectInfo, swatchFor, type LayerKind } from '#lib/effects.ts';
+	import {
+		MAX_SCENE_NAME_LEN,
+		cloneEffect,
+		exportScenesJson,
+		makeSceneId,
+		parseImportedScenes,
+		sceneMatchesConfig
+	} from '#lib/scenes.ts';
 	import { coverage, hasLight, lightsOf, markedOf, paint } from '#lib/masks.ts';
 	import { createPreview } from '#lib/preview.svelte.ts';
 	import { daemon } from '#lib/api.ts';
@@ -36,6 +62,7 @@
 		effectOn,
 		effectsEqual,
 		ensureZoneForEdit,
+		formatDeviceId,
 		hasCustomZone,
 		hasOwnZone,
 		sharedEffectFor,
@@ -43,7 +70,7 @@
 		zoneFor,
 		type Target
 	} from '#lib/zones.svelte.ts';
-	import type { Config, EffectState, LayerEffect, Mask } from '#lib/types.ts';
+	import type { Config, EffectState, LayerEffect, LightingScene, Mask } from '#lib/types.ts';
 
 	let { config, onstudio }: { config: Config; onstudio: () => void } = $props();
 	const isMac = typeof navigator !== 'undefined' && /Mac/i.test(navigator.userAgent);
@@ -370,7 +397,262 @@
 	function handleRedo() {
 		if (redoConfig()) replacedStudio = false;
 	}
+
+	// ---- named lighting scenes (PC-side config only, never writes onboard hardware) ----------------
+	const scenes = $derived(config.scenes ?? []);
+	const pinLabel = isMac ? 'menu bar' : 'tray';
+	let saveOpen = $state(false);
+	let newSceneName = $state('');
+	let newScenePinned = $state(false);
+	let saveSceneError = $state<string | null>(null);
+	let saveNameEl = $state<HTMLInputElement | null>(null);
+
+	let openMenuId = $state<string | null>(null);
+	let menuWrapEls = $state<Record<string, HTMLDivElement | null>>({});
+	let menuBtnEls = $state<Record<string, HTMLButtonElement | null>>({});
+
+	let renamingId = $state<string | null>(null);
+	let renameDraft = $state('');
+	let renameError = $state<string | null>(null);
+	let renameInputEl = $state<HTMLInputElement | null>(null);
+
+	let importOpen = $state(false);
+	let importText = $state('');
+	let importError = $state<string | null>(null);
+	let importFileEl = $state<HTMLInputElement | null>(null);
+
+	let sceneNotice = $state<{ warn: boolean; text: string } | null>(null);
+
+	const sceneSwatch = (scene: LightingScene): string | null =>
+		scene.effect.kind === 'studio' ? null : swatchFor(scene.effect);
+
+	function closeSceneMenu(restoreFocus = false) {
+		const id = openMenuId;
+		openMenuId = null;
+		if (restoreFocus && id) menuBtnEls[id]?.focus();
+	}
+
+	function openSaveForm() {
+		closeSceneMenu();
+		importOpen = false;
+		renamingId = null;
+		saveSceneError = null;
+		newSceneName = '';
+		newScenePinned = false;
+		saveOpen = true;
+		requestAnimationFrame(() => saveNameEl?.focus());
+	}
+
+	function submitSaveScene(e: SubmitEvent) {
+		e.preventDefault();
+		const name = newSceneName.trim().slice(0, MAX_SCENE_NAME_LEN);
+		if (!name) {
+			saveSceneError = 'Enter a name for this scene.';
+			saveNameEl?.focus();
+			return;
+		}
+		const created: LightingScene = {
+			id: makeSceneId(name, scenes.map((s) => s.id)),
+			name,
+			effect: cloneEffect(config.effect),
+			brightness: config.brightness,
+			saturation: config.saturation,
+			pinned_to_tray: newScenePinned
+		};
+		config.scenes = [...scenes, created];
+		saveOpen = false;
+		newSceneName = '';
+		newScenePinned = false;
+		saveSceneError = null;
+		sceneNotice = { warn: false, text: `Saved scene “${created.name}”.` };
+	}
+
+	function applyScene(scene: LightingScene) {
+		closeSceneMenu();
+		if (sceneMatchesConfig(scene, config)) return;
+		replacedStudio = false;
+		recordConfigChange();
+		config.effect = cloneEffect(scene.effect);
+		config.brightness = Math.min(1, Math.max(0, scene.brightness));
+		config.saturation = Math.min(1, Math.max(0, scene.saturation));
+		if (!zonable(config)) target = { kind: 'desk' };
+	}
+
+	function updateSceneFromCurrent(scene: LightingScene) {
+		closeSceneMenu();
+		config.scenes = scenes.map((s) =>
+			s.id === scene.id
+				? {
+						...s,
+						effect: cloneEffect(config.effect),
+						brightness: config.brightness,
+						saturation: config.saturation
+					}
+				: s
+		);
+		sceneNotice = { warn: false, text: `Updated “${scene.name}” with your current lighting.` };
+	}
+
+	function startRename(scene: LightingScene) {
+		closeSceneMenu();
+		saveOpen = false;
+		importOpen = false;
+		renamingId = scene.id;
+		renameDraft = scene.name;
+		renameError = null;
+		requestAnimationFrame(() => {
+			renameInputEl?.focus();
+			renameInputEl?.select();
+		});
+	}
+
+	function submitRename(e: SubmitEvent) {
+		e.preventDefault();
+		if (!renamingId) return;
+		const nextName = renameDraft.trim().slice(0, MAX_SCENE_NAME_LEN);
+		if (!nextName) {
+			renameError = 'Scene name cannot be empty.';
+			renameInputEl?.focus();
+			return;
+		}
+		config.scenes = scenes.map((s) => (s.id === renamingId ? { ...s, name: nextName } : s));
+		renamingId = null;
+		renameError = null;
+	}
+
+	function duplicateScene(scene: LightingScene) {
+		closeSceneMenu();
+		const suffix = ' copy';
+		const base = scene.name.slice(0, MAX_SCENE_NAME_LEN - suffix.length).trimEnd() || 'Scene';
+		const copy: LightingScene = {
+			id: makeSceneId(`${base}${suffix}`, scenes.map((s) => s.id)),
+			name: `${base}${suffix}`,
+			effect: cloneEffect(scene.effect),
+			brightness: scene.brightness,
+			saturation: scene.saturation,
+			pinned_to_tray: false
+		};
+		const idx = scenes.findIndex((s) => s.id === scene.id);
+		const next = [...scenes];
+		next.splice(idx < 0 ? next.length : idx + 1, 0, copy);
+		config.scenes = next;
+	}
+
+	function togglePin(scene: LightingScene) {
+		closeSceneMenu();
+		config.scenes = scenes.map((s) => (s.id === scene.id ? { ...s, pinned_to_tray: !s.pinned_to_tray } : s));
+	}
+
+	function deleteScene(scene: LightingScene) {
+		closeSceneMenu();
+		if (renamingId === scene.id) renamingId = null;
+		const next = scenes.filter((s) => s.id !== scene.id);
+		if (next.length === 0) delete config.scenes;
+		else config.scenes = next;
+	}
+
+	function triggerDownload(filename: string, contents: string) {
+		const blob = new Blob([contents], { type: 'application/json' });
+		const url = URL.createObjectURL(blob);
+		const a = document.createElement('a');
+		a.href = url;
+		a.download = filename;
+		document.body.appendChild(a);
+		a.click();
+		a.remove();
+		URL.revokeObjectURL(url);
+	}
+
+	function exportScene(scene: LightingScene) {
+		closeSceneMenu();
+		const slug =
+			scene.name
+				.toLowerCase()
+				.replace(/[^a-z0-9]+/g, '-')
+				.replace(/^-+|-+$/g, '')
+				.slice(0, 48) || 'scene';
+		triggerDownload(`${slug}.json`, exportScenesJson([scene]));
+	}
+
+	function exportAllScenes() {
+		if (!scenes.length) return;
+		triggerDownload('uncoil-scenes.json', exportScenesJson(scenes));
+	}
+
+	function openImportForm() {
+		closeSceneMenu();
+		saveOpen = false;
+		renamingId = null;
+		importError = null;
+		importText = '';
+		importOpen = true;
+	}
+
+	function applyImportRaw(raw: string) {
+		importError = null;
+		try {
+			const { scenes: imported, disconnectedIds } = parseImportedScenes(
+				raw,
+				deskIds,
+				scenes.map((s) => s.id)
+			);
+			config.scenes = [...scenes, ...imported];
+			importOpen = false;
+			importText = '';
+			if (disconnectedIds.length > 0) {
+				const labels = joinWords(disconnectedIds.map(formatDeviceId));
+				const noun = imported.length === 1 ? 'scene' : 'scenes';
+				const refVerb = disconnectedIds.length === 1 ? 'isn’t' : 'aren’t';
+				sceneNotice = {
+					warn: true,
+					text: `Imported ${imported.length} ${noun}. Studio layers reference ${labels}, which ${refVerb} connected right now.`
+				};
+			} else {
+				sceneNotice = {
+					warn: false,
+					text: `Imported ${imported.length} ${imported.length === 1 ? 'scene' : 'scenes'}.`
+				};
+			}
+		} catch (e) {
+			importError = e instanceof Error ? e.message : String(e);
+		}
+	}
+
+	async function onImportFile(e: Event) {
+		const input = e.currentTarget as HTMLInputElement;
+		const file = input.files?.[0];
+		input.value = '';
+		if (!file) return;
+		try {
+			const text = await file.text();
+			applyImportRaw(text);
+		} catch {
+			importError = 'Couldn’t read that file.';
+		}
+	}
+
+	function onSceneWindowPointerdown(e: PointerEvent) {
+		if (!openMenuId) return;
+		const wrap = menuWrapEls[openMenuId];
+		if (wrap && !wrap.contains(e.target as Node)) {
+			openMenuId = null;
+		}
+	}
+
+	function onSceneWindowKeydown(e: KeyboardEvent) {
+		if (e.key !== 'Escape') return;
+		if (openMenuId) {
+			closeSceneMenu(true);
+			e.preventDefault();
+		} else if (renamingId) {
+			renamingId = null;
+			renameError = null;
+			e.preventDefault();
+		}
+	}
 </script>
+
+<svelte:window onpointerdown={onSceneWindowPointerdown} onkeydown={onSceneWindowKeydown} />
 
 <Workspace title={pageTitle('lighting')} scope="computer" subtitle="One effect across your desk, or a different one per device. Changes apply as you make them." panelLabel="Effect settings">
 	{#snippet tools()}
@@ -460,6 +742,202 @@
 			</button>
 		</div>
 	{/if}
+
+	<section class="scenes-section" aria-labelledby="scenes-title">
+		<div class="scenes-head">
+			<h2 id="scenes-title" class="section-title">Scenes</h2>
+			<div class="scenes-actions">
+				<button type="button" class="btn-quiet scene-action-btn" onclick={openSaveForm}>
+					<BookmarkPlus size={13} />Save scene
+				</button>
+				<button type="button" class="btn-quiet scene-action-btn" onclick={openImportForm}>
+					<Upload size={13} />Import
+				</button>
+				{#if scenes.length > 0}
+					<button type="button" class="btn-quiet scene-action-btn" onclick={exportAllScenes}>
+						<Download size={13} />Export
+					</button>
+				{/if}
+			</div>
+		</div>
+
+		{#if scenes.length > 0}
+			<div class="scene-list" role="list" aria-label="Saved scenes">
+				{#each scenes as scene (scene.id)}
+					{@const active = sceneMatchesConfig(scene, config)}
+					{@const swatch = sceneSwatch(scene)}
+					{#if renamingId === scene.id}
+						<form class="scene-rename-form" onsubmit={submitRename}>
+							<input
+								bind:this={renameInputEl}
+								class="input scene-rename-input"
+								type="text"
+								maxlength={MAX_SCENE_NAME_LEN}
+								aria-label="New name for {scene.name}"
+								bind:value={renameDraft}
+							/>
+							<button type="submit" class="btn scene-form-btn">Save</button>
+							<button
+								type="button"
+								class="btn-quiet scene-form-btn"
+								onclick={() => {
+									renamingId = null;
+									renameError = null;
+								}}>Cancel</button
+							>
+						</form>
+					{:else}
+						<div
+							class="scene-pill-wrap"
+							class:active
+							role="listitem"
+							bind:this={menuWrapEls[scene.id]}
+						>
+							<button
+								type="button"
+								class="scene-pill"
+								aria-pressed={active}
+								title={scene.pinned_to_tray ? `${scene.name} · Pinned to ${pinLabel}` : scene.name}
+								onclick={() => applyScene(scene)}
+							>
+								{#if swatch !== null}
+									<span class="dot" style:background={swatch}></span>
+								{:else}
+									<span class="scene-studio-icon" aria-hidden="true"><Layers size={12} strokeWidth={1.75} /></span>
+								{/if}
+								<span class="scene-name">{scene.name}</span>
+								{#if scene.pinned_to_tray}
+									<span class="scene-pin" aria-label="Pinned to {pinLabel}"><Pin size={11} strokeWidth={1.9} /></span>
+								{/if}
+							</button>
+							<button
+								bind:this={menuBtnEls[scene.id]}
+								type="button"
+								class="scene-menu-btn"
+								aria-label="Actions for {scene.name}"
+								aria-expanded={openMenuId === scene.id}
+								aria-haspopup="menu"
+								onclick={() => (openMenuId = openMenuId === scene.id ? null : scene.id)}
+							>
+								<Ellipsis size={14} />
+							</button>
+							{#if openMenuId === scene.id}
+								<div class="scene-menu" role="menu" aria-label="{scene.name} actions" in:fade={{ duration: ms(120) }}>
+									<button type="button" role="menuitem" class="scene-menu-item" onclick={() => updateSceneFromCurrent(scene)}>
+										<RefreshCw size={13} />Update with current lighting
+									</button>
+									<button type="button" role="menuitem" class="scene-menu-item" onclick={() => startRename(scene)}>
+										<Pencil size={13} />Rename
+									</button>
+									<button type="button" role="menuitem" class="scene-menu-item" onclick={() => duplicateScene(scene)}>
+										<Copy size={13} />Duplicate
+									</button>
+									<button type="button" role="menuitem" class="scene-menu-item" onclick={() => togglePin(scene)}>
+										{#if scene.pinned_to_tray}
+											<PinOff size={13} />Unpin from {pinLabel}
+										{:else}
+											<Pin size={13} />Pin to {pinLabel}
+										{/if}
+									</button>
+									<button type="button" role="menuitem" class="scene-menu-item" onclick={() => exportScene(scene)}>
+										<Download size={13} />Export JSON
+									</button>
+									<div class="scene-menu-sep" role="separator"></div>
+									<button type="button" role="menuitem" class="scene-menu-item" onclick={() => deleteScene(scene)}>
+										<Trash2 size={13} />Delete
+									</button>
+								</div>
+							{/if}
+						</div>
+					{/if}
+				{/each}
+			</div>
+			{#if renameError}
+				<p class="outcome bad scene-err" role="alert">{renameError}</p>
+			{/if}
+		{:else if !saveOpen && !importOpen}
+			<p class="hint scenes-empty">Save the current desk lighting as a scene to switch back quickly or pin it to the {pinLabel}.</p>
+		{/if}
+
+		{#if saveOpen}
+			<form class="scene-panel" onsubmit={submitSaveScene} in:fade={{ duration: ms(140) }}>
+				<div class="scene-panel-row">
+					<input
+						bind:this={saveNameEl}
+						class="input scene-name-input"
+						type="text"
+						maxlength={MAX_SCENE_NAME_LEN}
+						placeholder="Scene name, e.g. Late night"
+						aria-label="Scene name"
+						bind:value={newSceneName}
+					/>
+					<button type="submit" class="btn scene-form-btn">Save</button>
+					<button
+						type="button"
+						class="btn-quiet scene-form-btn"
+						onclick={() => {
+							saveOpen = false;
+							saveSceneError = null;
+						}}>Cancel</button
+					>
+				</div>
+				<Toggle label="Pin to {pinLabel}" bind:checked={newScenePinned} />
+				{#if saveSceneError}
+					<p class="outcome bad scene-err" role="alert">{saveSceneError}</p>
+				{/if}
+			</form>
+		{/if}
+
+		{#if importOpen}
+			<div class="scene-panel" in:fade={{ duration: ms(140) }}>
+				<div class="scene-import-top">
+					<span class="hint">Import a scene JSON file or paste its contents below.</span>
+					<button type="button" class="btn-quiet scene-form-btn" onclick={() => importFileEl?.click()}>
+						<Upload size={13} />Choose JSON file
+					</button>
+					<input
+						bind:this={importFileEl}
+						class="sr-only"
+						type="file"
+						accept=".json,application/json"
+						onchange={onImportFile}
+					/>
+				</div>
+				<textarea
+					class="input scene-textarea selectable"
+					rows={4}
+					placeholder={'{ "version": 1, "scenes": [...] }'}
+					aria-label="Scene JSON"
+					bind:value={importText}
+				></textarea>
+				<div class="scene-import-actions">
+					<button type="button" class="btn scene-form-btn" disabled={!importText.trim()} onclick={() => applyImportRaw(importText)}>
+						Import scenes
+					</button>
+					<button
+						type="button"
+						class="btn-quiet scene-form-btn"
+						onclick={() => {
+							importOpen = false;
+							importError = null;
+						}}>Cancel</button
+					>
+				</div>
+				{#if importError}
+					<p class="outcome bad scene-err" role="alert">{importError}</p>
+				{/if}
+			</div>
+		{/if}
+
+		{#if sceneNotice}
+			<div class="notice-banner" class:warn-banner={sceneNotice.warn} role="status" in:fade={{ duration: ms(140) }}>
+				<span>{sceneNotice.text}</span>
+				<button type="button" class="banner-close" aria-label="Dismiss notice" onclick={() => (sceneNotice = null)}>
+					<X size={14} />
+				</button>
+			</div>
+		{/if}
+	</section>
 
 	<section aria-labelledby="effect-title">
 		<h2 id="effect-title" class="section-title">Effect</h2>
@@ -737,6 +1215,207 @@
 	.banner-close:hover {
 		background: var(--color-surface-2);
 		color: var(--color-ink);
+	}
+	.notice-banner.warn-banner {
+		border-color: var(--color-warn);
+		color: var(--color-warn);
+	}
+	.scenes-section {
+		display: grid;
+		gap: 8px;
+	}
+	.scenes-head {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		justify-content: space-between;
+		gap: 8px;
+	}
+	.scenes-actions {
+		display: inline-flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 6px;
+	}
+	.scene-action-btn,
+	.scene-form-btn {
+		height: 28px;
+		padding: 0 10px;
+		font-size: 12px;
+	}
+	.scenes-empty {
+		margin: 0;
+	}
+	.scene-list {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 6px;
+	}
+	.scene-pill-wrap {
+		position: relative;
+		display: inline-flex;
+		align-items: center;
+		border: 1px solid var(--color-seam-2);
+		border-radius: 999px;
+		background: var(--color-surface);
+		transition:
+			background-color var(--t-mid) var(--ease),
+			border-color var(--t-mid) var(--ease);
+	}
+	.scene-pill-wrap:hover {
+		background: var(--color-surface-2);
+	}
+	.scene-pill-wrap.active {
+		border-color: var(--color-select);
+		box-shadow: inset 0 0 0 1px var(--color-select);
+	}
+	.scene-pill {
+		display: inline-flex;
+		align-items: center;
+		gap: 7px;
+		height: 28px;
+		padding: 0 6px 0 9px;
+		border: 0;
+		border-radius: 999px 0 0 999px;
+		background: none;
+		color: var(--color-ink);
+		font-size: 12.5px;
+		font-weight: 500;
+		max-width: 240px;
+	}
+	.scene-name {
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.scene-studio-icon,
+	.scene-pin {
+		display: inline-flex;
+		align-items: center;
+		color: var(--color-ink-3);
+		flex: none;
+	}
+	.scene-menu-btn {
+		display: grid;
+		place-items: center;
+		width: 26px;
+		height: 28px;
+		padding: 0 2px 0 0;
+		border: 0;
+		border-left: var(--hair);
+		border-radius: 0 999px 999px 0;
+		background: none;
+		color: var(--color-ink-3);
+	}
+	.scene-menu-btn:hover,
+	.scene-menu-btn[aria-expanded='true'] {
+		color: var(--color-ink);
+	}
+	.scene-menu {
+		position: absolute;
+		top: calc(100% + 5px);
+		left: 0;
+		z-index: 30;
+		display: grid;
+		gap: 2px;
+		min-width: 216px;
+		padding: 4px;
+		border: var(--hair-strong);
+		border-radius: var(--radius);
+		background: var(--color-surface);
+		box-shadow: var(--shadow-pop);
+	}
+	.scene-menu-item {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		height: 30px;
+		padding: 0 10px;
+		border: 0;
+		border-radius: var(--radius-sm);
+		background: none;
+		color: var(--color-ink-2);
+		font-size: 12.5px;
+		font-weight: 500;
+		text-align: left;
+		white-space: nowrap;
+	}
+	.scene-menu-item:hover {
+		background: var(--color-surface-2);
+		color: var(--color-ink);
+	}
+	.scene-menu-sep {
+		height: 1px;
+		margin: 2px 4px;
+		background: var(--color-seam);
+	}
+	.scene-rename-form {
+		display: inline-flex;
+		align-items: center;
+		gap: 6px;
+	}
+	.scene-rename-input {
+		width: 190px;
+		height: 28px;
+		font-size: 12.5px;
+	}
+	.scene-panel {
+		display: grid;
+		gap: 10px;
+		padding: 12px 14px;
+		border: var(--hair);
+		border-radius: var(--radius-lg);
+		background: var(--color-raised);
+	}
+	.scene-panel-row {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 8px;
+	}
+	.scene-name-input {
+		flex: 1 1 220px;
+		min-width: 0;
+		height: 30px;
+		font-size: 12.5px;
+	}
+	.scene-import-top {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		justify-content: space-between;
+		gap: 8px;
+	}
+	.scene-textarea {
+		height: auto;
+		min-height: 84px;
+		padding: 8px 10px;
+		font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+		font-size: 12px;
+		line-height: 1.4;
+		resize: vertical;
+	}
+	.scene-import-actions {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 8px;
+	}
+	.scene-err {
+		margin: 0;
+	}
+	.sr-only {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		padding: 0;
+		margin: -1px;
+		overflow: hidden;
+		clip: rect(0, 0, 0, 0);
+		white-space: nowrap;
+		border: 0;
 	}
 	.cards {
 		display: grid;

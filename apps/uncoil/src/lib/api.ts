@@ -3,7 +3,7 @@
 // Outside Tauri (plain `bun run dev` in a browser, for design work) calls go to a local mock instead.
 // The mock is a dynamic import, so it ships as a separate chunk the Tauri app never loads.
 import { invoke as tauriInvoke } from '@tauri-apps/api/core';
-import type { AppSettings, Config, DeskDevice, PreviewPress, Status, OpenRgbDevice } from './types';
+import type { AppSettings, BatteryReading, Config, DeskDevice, PreviewPress, Status, OpenRgbDevice } from './types';
 
 export const inTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 
@@ -25,6 +25,8 @@ export const previewFrame = (config: Config, t: number, presses: PreviewPress[] 
 	invoke<string[][]>('preview_frame', { config, t, presses, audio, connected, external });
 /** `null` when the daemon is not running (no status file, or it is more than 10 s old). */
 export const getStatus = () => invoke<Status | null>('get_status');
+/** Cached wireless battery readings maintained by the app's background battery thread. */
+export const getBatteryReadings = () => invoke<BatteryReading[]>('get_battery_readings');
 
 /** The app's own preferences (tray, start with Windows, battery notifications), kept apart from the engine's config. */
 export const getAppSettings = () => invoke<AppSettings>('get_app_settings');
@@ -35,6 +37,13 @@ export async function onConfigChanged(handler: () => void): Promise<() => void> 
 	if (!inTauri) return () => {};
 	const { listen } = await import('@tauri-apps/api/event');
 	return listen('config-changed', handler);
+}
+
+/** Called when the background battery thread updates cached wireless battery readings. Returns an unsubscribe. */
+export async function onBatteryUpdated(handler: () => void): Promise<() => void> {
+	if (!inTauri) return () => {};
+	const { listen } = await import('@tauri-apps/api/event');
+	return listen('battery-updated', handler);
 }
 
 /** Open a web page in the system browser (the Tauri opener plugin; a new tab under `bun run dev`). */
