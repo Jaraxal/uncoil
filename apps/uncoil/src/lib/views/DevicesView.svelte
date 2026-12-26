@@ -30,7 +30,7 @@
 	const kind: Record<string, string> = { keyboard: 'Keyboard', mouse: 'Mouse', mousemat: 'Mouse mat', headset: 'Headset', other: 'Device' };
 	// Desk devices, then connected devices with no lighting layout (they have no place on the desk).
 	const all = $derived([
-		...desk.filter((d) => !d.id.startsWith('openrgb:')).map((d) => ({ id: d.id, name: d.name, kind: d.kind as DeviceKind, leds: (d.kind === 'mousemat' ? 1 : d.shapes.length) as number | null })),
+		...desk.filter((d) => !d.id.startsWith('openrgb:')).map((d) => ({ id: d.id, name: d.name, kind: d.kind as DeviceKind, leds: d.shapes.length as number | null })),
 		...pipe.devices.filter((p) => app.status?.devices.some((x) => x.id === p.id) && !desk.some((d) => d.id === p.id)).map((p) => ({ id: p.id, name: p.name, kind: p.kind, leds: null }))
 	]);
 	const rows = $derived(

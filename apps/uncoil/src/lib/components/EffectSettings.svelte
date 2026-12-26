@@ -33,7 +33,7 @@
 <div class="settings">
 	{#if effect.kind === 'wave'}
 		{@const e = effect}
-		<Dial label="Direction" bind:value={e.angle_deg} />
+		<Dial label="Direction" bind:value={e.angle_deg} reverse={e.reverse} />
 		<Slider label="Speed" min={0} max={100} step={0.5} bind:value={() => toPos(e.period_s), (v) => (e.period_s = toPeriod(v))} format={(v) => `${fmtPeriod(toPeriod(v))} per cycle`} ends={['Slower', 'Faster']} />
 		<Slider label="Band width" min={6} max={60} bind:value={e.wavelength} format={(v) => `${v} keys`} ends={['Tight', 'Broad']} />
 		<Toggle label="Reverse direction" bind:checked={e.reverse} />
@@ -148,9 +148,9 @@
 			<GelPicker label="Background colour" value={e.background_color ?? [38, 198, 218]} onchange={(c) => c && (e.background_color = c)} />
 		{/if}
 		<Slider label="Sensitivity" min={25} max={400} bind:value={() => Math.round(e.sensitivity * 100), (v) => (e.sensitivity = v / 100)} format={(v) => `${(v / 100).toFixed(2)}×`} ends={['Less', 'More']} />
-		<p class="note">Follows the volume level of whatever your computer is playing. Only the level is read, never the sound itself.</p>
+		<p class="note">Follows the volume level of whatever your computer is playing. uncoil measures only the peak volume level and never records, stores, or sends any audio.</p>
 		{#if isMac}
-			<p class="note">On macOS 14.2+, allow <b>System Audio Recording Only</b> for <code>uncoild</code> in System Settings → Privacy &amp; Security, then restart the engine.</p>
+			<p class="note">On macOS 14.2+, allow <b>Screen &amp; System Audio Recording</b> (under <b>System Audio Recording Only</b> in System Settings → Privacy &amp; Security → Screen &amp; System Audio Recording) for <code>uncoild</code>, then restart the engine. uncoil never captures your screen and discards every audio sample immediately after measuring its level.</p>
 		{/if}
 	{:else}
 		<p class="note">Lights stay dark.</p>

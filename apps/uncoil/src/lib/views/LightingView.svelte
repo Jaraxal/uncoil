@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { fade } from 'svelte/transition';
-	import { Layers, Paintbrush, Pause, Play, Redo2, RotateCcw, Undo2, X } from '@lucide/svelte';
+	import { ChevronRight, Layers, Paintbrush, Pause, Play, Redo2, RotateCcw, Undo2, X } from '@lucide/svelte';
 	import { ms } from '#lib/motion.ts';
 	import Workspace from '#lib/components/Workspace.svelte';
 	import { pageTitle } from '#lib/pages.ts';
@@ -13,7 +13,9 @@
 	import { EFFECTS, effectInfo, swatchFor, type LayerKind } from '#lib/effects.ts';
 	import { coverage, hasLight, lightsOf, markedOf, paint } from '#lib/masks.ts';
 	import { createPreview } from '#lib/preview.svelte.ts';
-	import { shortName } from '#lib/daemon.svelte.ts';
+	import { daemon } from '#lib/api.ts';
+	import { pipe, loadDevices, errorText, shortName } from '#lib/daemon.svelte.ts';
+	import { joinWords } from '#lib/checks.ts';
 	import {
 		app,
 		canRedo,
@@ -41,13 +43,14 @@
 		zoneFor,
 		type Target
 	} from '#lib/zones.svelte.ts';
-	import type { Config, LayerEffect, Mask } from '#lib/types.ts';
+	import type { Config, EffectState, LayerEffect, Mask } from '#lib/types.ts';
 
 	let { config, onstudio }: { config: Config; onstudio: () => void } = $props();
 	const isMac = typeof navigator !== 'undefined' && /Mac/i.test(navigator.userAgent);
 
 	const preview = createPreview(() => config);
 	onMount(() => {
+		if (!pipe.loaded) loadDevices();
 		const stopPreview = preview.start();
 		const stopShortcuts = installConfigUndoShortcuts();
 		const stopUnload = installFlushOnUnload();
@@ -203,8 +206,131 @@
 	const marked = $derived(target.kind === 'lights' && zone ? markedOf(zone.mask) : undefined);
 
 	const liveIds = $derived(new Set(app.status?.devices.map((d) => d.id) ?? []));
+	const deskIds = $derived(new Set(preview.state.desk.map((d) => d.id)));
 	const away = $derived(new Set(app.status ? preview.state.desk.filter((d) => !liveIds.has(d.id) && !d.id.startsWith(PC)).map((d) => d.id) : []));
+	const HW_LABELS: Record<string, string> = {
+		off: 'Off',
+		static: 'Static',
+		breathing: 'Breathing',
+		spectrum: 'Spectrum',
+		wave: 'Wave',
+		wheel: 'Wheel',
+		reactive: 'Reactive',
+		starlight: 'Starlight'
+	};
+	const hwLabel = (spec: string) => {
+		const k = spec.split(' ')[0];
+		return HW_LABELS[k] ?? k;
+	};
+	const hwOverrides = $derived(pipe.devices.filter((d) => d.hw_effect && deskIds.has(d.id)));
+	let rejoining = $state<Record<string, boolean>>({});
+	let rejoinError = $state<string | null>(null);
+	async function rejoinDesk(id: string) {
+		rejoining = { ...rejoining, [id]: true };
+		rejoinError = null;
+		try {
+			const r = await daemon<EffectState>('effect.software', id);
+			pipe.devices = pipe.devices.map((d) => (d.id === id ? { ...d, hw_effect: r.effect } : d));
+		} catch (e) {
+			rejoinError = errorText(e);
+		} finally {
+			rejoining = { ...rejoining, [id]: false };
+		}
+	}
+	const unlitDevices = $derived(
+		pipe.devices.filter((d) => !d.features.includes('lighting') && !deskIds.has(d.id) && (!app.status || liveIds.has(d.id)))
+	);
+
+	// ---- effect card radiogroup roving tabindex & 2D arrow navigation ------------------------------
+	let cardsEl = $state<HTMLDivElement | null>(null);
+	let cardEls: (HTMLButtonElement | null)[] = $state([]);
+	const activeEffectIndex = $derived(current ? EFFECTS.findIndex((e) => e.kind === current.kind) : -1);
+	let focusedEffectIndex = $state(0);
+	const effectTabStop = $derived(activeEffectIndex >= 0 ? activeEffectIndex : Math.min(focusedEffectIndex, EFFECTS.length - 1));
+
+	function gridCols(): number {
+		if (cardsEl) {
+			const tpl = getComputedStyle(cardsEl).gridTemplateColumns.trim();
+			if (tpl && tpl !== 'none') {
+				const count = tpl.split(/\s+/).filter(Boolean).length;
+				if (count > 0) return count;
+			}
+		}
+		const first = cardEls[0];
+		if (!first) return 1;
+		const top = first.offsetTop;
+		let count = 0;
+		for (const el of cardEls) {
+			if (el && el.offsetTop === top) count++;
+			else if (el) break;
+		}
+		return Math.max(1, count);
+	}
+
+	function onEffectKeydown(ev: KeyboardEvent, i: number) {
+		const n = EFFECTS.length;
+		if (!n) return;
+		let next = -1;
+		if (ev.key === 'ArrowRight') next = (i + 1) % n;
+		else if (ev.key === 'ArrowLeft') next = (i - 1 + n) % n;
+		else if (ev.key === 'ArrowDown') {
+			const cols = gridCols();
+			next = i + cols < n ? i + cols : i % cols;
+		} else if (ev.key === 'ArrowUp') {
+			const cols = gridCols();
+			next = i - cols;
+			if (next < 0) {
+				next = i;
+				while (next + cols < n) next += cols;
+			}
+		} else if (ev.key === 'Home') next = 0;
+		else if (ev.key === 'End') next = n - 1;
+		else return;
+		ev.preventDefault();
+		focusedEffectIndex = next;
+		cardEls[next]?.focus();
+		if (zoned && !shared?.mixed) setKind(EFFECTS[next].kind);
+	}
+
+	// ---- saturation applicability ------------------------------------------------------------------
+	function layerUsesSaturation(e: LayerEffect): boolean {
+		switch (e.kind) {
+			case 'wave':
+			case 'spectrum':
+			case 'wheel':
+				return true;
+			case 'breathing':
+			case 'starlight':
+				return e.colors.length === 0;
+			case 'reactive':
+			case 'ripple':
+				return e.color === null;
+			case 'audio_meter':
+				return e.palette === 'rainbow';
+			case 'static':
+			case 'fire':
+			case 'off':
+				return false;
+		}
+	}
+	const deskUsesSat = $derived(
+		config.effect.kind === 'studio'
+			? config.effect.layers.some((l) => l.enabled && l.opacity > 0 && layerUsesSaturation(l.effect))
+			: layerUsesSaturation(config.effect)
+	);
 	const info = $derived(current ? effectInfo(current.kind) : null);
+	const satHint = $derived.by(() => {
+		if (!deskUsesSat) {
+			if (!zoned) return 'Only affects rainbow effects; none of the active layers use a rainbow.';
+			if (current?.kind === 'fire') return 'Only affects rainbow effects; Fire uses its own flame palette.';
+			if (current) return `Only affects rainbow effects; ${info?.label ?? 'this effect'} uses its own colours.`;
+			return 'Only affects rainbow effects; the current lighting uses fixed colours.';
+		}
+		if (current && !layerUsesSaturation(current)) {
+			return `Applies to rainbow effects on the desk; ${info?.label ?? 'this effect'} uses its own colours.`;
+		}
+		return undefined;
+	});
 	const needsKeys = $derived(preview.needs('keys'));
 	const where = $derived.by(() => {
 		if (target.kind === 'desk') return 'On the whole desk';
@@ -245,7 +371,7 @@
 	}
 </script>
 
-<Workspace title={pageTitle('lighting')} subtitle="One effect across your desk, or a different one per device. Changes apply as you make them." panelLabel="Effect settings">
+<Workspace title={pageTitle('lighting')} scope="computer" subtitle="One effect across your desk, or a different one per device. Changes apply as you make them." panelLabel="Effect settings">
 	{#snippet tools()}
 		{#if target.kind === 'lights'}
 			<span class="hint">Click or drag on the desk to pick lights</span>
@@ -278,6 +404,21 @@
 		/>
 	</div>
 
+	{#if hwOverrides.length}
+		<div class="override-bar" role="status" aria-label="Devices running built-in effects">
+			{#each hwOverrides as d (d.id)}
+				<div class="override-row">
+					<span class="override-badge">Built-in effect running</span>
+					<span class="override-text"><b>{shortName(d.name)}</b> is running its built-in {hwLabel(d.hw_effect!).toLowerCase()} effect instead of desk lighting.</span>
+					<button type="button" class="btn-quiet override-btn" disabled={!!rejoining[d.id]} onclick={() => rejoinDesk(d.id)}>
+						{rejoining[d.id] ? 'Rejoining…' : 'Rejoin desk lighting'}
+					</button>
+				</div>
+			{/each}
+			{#if rejoinError}<p class="outcome bad override-err" role="alert">{rejoinError}</p>{/if}
+		</div>
+	{/if}
+
 	{#if zoned}
 		<div class="zones" role="group" aria-label="What the effect lights">
 			<button type="button" class="chip" aria-pressed={target.kind === 'desk'} onclick={() => choose({ kind: 'desk' })}>
@@ -305,6 +446,12 @@
 		</div>
 	{/if}
 
+	{#if unlitDevices.length}
+		<p class="unlit-note">
+			{joinWords(unlitDevices.map((d) => shortName(d.name)))} {unlitDevices.length === 1 ? "has no lighting, so it isn't" : "have no lighting, so they aren't"} shown on the desk.
+		</p>
+	{/if}
+
 	{#if replacedStudio}
 		<div class="notice-banner" role="status" in:fade={{ duration: ms(140) }}>
 			<span>Replaced Studio composition · <button type="button" class="inline-link" onclick={handleUndo}>Undo</button></span>
@@ -316,21 +463,35 @@
 
 	<section aria-labelledby="effect-title">
 		<h2 id="effect-title" class="section-title">Effect</h2>
-		<div class="cards" role="radiogroup" aria-labelledby="effect-title">
-			{#each EFFECTS as e (e.kind)}
+		<div class="cards" bind:this={cardsEl} role="radiogroup" aria-labelledby="effect-title">
+			{#each EFFECTS as e, i (e.kind)}
 				{@const shown = current?.kind === e.kind ? current : (remembered.get(e.kind) ?? e.make())}
-				<button type="button" class="card" role="radio" aria-checked={current?.kind === e.kind} title={e.note} onclick={() => setKind(e.kind)}>
+				<button
+					bind:this={cardEls[i]}
+					type="button"
+					class="card"
+					role="radio"
+					aria-checked={current?.kind === e.kind}
+					tabindex={i === effectTabStop ? 0 : -1}
+					title={e.note}
+					onfocus={() => (focusedEffectIndex = i)}
+					onclick={() => setKind(e.kind)}
+					onkeydown={(ev) => onEffectKeydown(ev, i)}
+				>
 					<span class="swatch"><EffectSwatch effect={shown} /></span>
 					<span class="name">{e.label}</span>
 					<span class="note">{e.note}</span>
 				</button>
 			{/each}
-			<button type="button" class="card studio" role="radio" aria-checked={!zoned} onclick={onstudio}>
-				<span class="swatch studio-swatch"><Layers size={22} strokeWidth={1.6} /></span>
-				<span class="name">Studio</span>
-				<span class="note">Layer effects and paint lights yourself</span>
-			</button>
 		</div>
+		<button type="button" class="studio-card" class:active={!zoned} onclick={onstudio}>
+			<span class="studio-swatch"><Layers size={18} strokeWidth={1.6} /></span>
+			<span class="studio-copy">
+				<span class="studio-title">Studio{#if !zoned}<span class="studio-tag">Active</span>{/if}</span>
+				<span class="note">Layer effects and paint lights yourself</span>
+			</span>
+			<span class="studio-arrow" aria-hidden="true"><ChevronRight size={16} /></span>
+		</button>
 	</section>
 
 	{#snippet panel()}
@@ -377,33 +538,41 @@
 				{/if}
 				{#if config.effect.kind !== 'off'}
 					<div class="divider"></div>
-					<Slider
-						label="Brightness"
-						min={0}
-						max={100}
-						bind:value={() => Math.round(config.brightness * 100), (v) => {
-							const next = v / 100;
-							if (next === config.brightness) return;
-							replacedStudio = false;
-							recordConfigChange('lighting:brightness');
-							config.brightness = next;
-						}}
-						format={pct}
-					/>
-					<Slider
-						label="Saturation"
-						min={0}
-						max={100}
-						bind:value={() => Math.round(config.saturation * 100), (v) => {
-							const next = v / 100;
-							if (next === config.saturation) return;
-							replacedStudio = false;
-							recordConfigChange('lighting:saturation');
-							config.saturation = next;
-						}}
-						format={pct}
-						ends={['White', 'Vivid']}
-					/>
+					<div class="whole-desk">
+						<div class="head">
+							<h2 class="section-title">Whole desk</h2>
+							{#if target.kind !== 'desk'}<p class="where">Applies to every lit device</p>{/if}
+						</div>
+						<Slider
+							label="Brightness"
+							min={0}
+							max={100}
+							bind:value={() => Math.round(config.brightness * 100), (v) => {
+								const next = v / 100;
+								if (next === config.brightness) return;
+								replacedStudio = false;
+								recordConfigChange('lighting:brightness');
+								config.brightness = next;
+							}}
+							format={pct}
+						/>
+						<Slider
+							label="Saturation"
+							min={0}
+							max={100}
+							disabled={!deskUsesSat}
+							hint={satHint}
+							bind:value={() => Math.round(config.saturation * 100), (v) => {
+								const next = v / 100;
+								if (next === config.saturation) return;
+								replacedStudio = false;
+								recordConfigChange('lighting:saturation');
+								config.saturation = next;
+							}}
+							format={pct}
+							ends={['White', 'Vivid']}
+						/>
+					</div>
 				{/if}
 			</div>
 		{/key}
@@ -442,6 +611,55 @@
 	}
 	.zones-hint {
 		margin-left: 6px;
+	}
+	.override-bar {
+		display: grid;
+		gap: 8px;
+		padding: 10px 12px 10px 14px;
+		border: var(--hair-strong);
+		border-radius: var(--radius-lg);
+		background: var(--color-surface);
+	}
+	.override-row {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 8px 10px;
+	}
+	.override-badge {
+		padding: 1px 7px;
+		border: var(--hair-strong);
+		border-radius: var(--radius-sm);
+		background: var(--color-raised);
+		color: var(--color-ink-2);
+		font-size: 11px;
+		font-weight: 600;
+		line-height: 16px;
+		white-space: nowrap;
+	}
+	.override-text {
+		flex: 1 1 220px;
+		min-width: 0;
+		color: var(--color-ink-2);
+		font-size: 12.5px;
+		line-height: 1.4;
+	}
+	.override-text b {
+		color: var(--color-ink);
+		font-weight: 600;
+	}
+	.override-btn {
+		height: 30px;
+		padding: 0 12px;
+		font-size: 12px;
+	}
+	.override-err {
+		margin: 0;
+	}
+	.unlit-note {
+		margin: -10px 0 0;
+		color: var(--color-ink-3);
+		font-size: 12px;
 	}
 	.chip {
 		display: inline-flex;
@@ -547,11 +765,69 @@
 		margin-bottom: 5px;
 		border-radius: var(--radius-sm);
 	}
+	.studio-card {
+		display: flex;
+		align-items: center;
+		gap: 12px;
+		padding: 8px 12px 8px 8px;
+		border: 1px solid var(--color-seam);
+		border-radius: var(--radius-lg);
+		background: var(--color-surface);
+		text-align: left;
+		transition:
+			border-color var(--t-mid) var(--ease),
+			box-shadow var(--t-mid) var(--ease);
+	}
+	.studio-card:hover {
+		border-color: var(--color-seam-2);
+	}
+	.studio-card.active {
+		border-color: var(--color-select);
+		box-shadow: inset 0 0 0 1px var(--color-select);
+	}
 	.studio-swatch {
 		display: grid;
 		place-items: center;
+		width: 44px;
+		height: 36px;
+		flex: none;
+		border-radius: var(--radius-sm);
 		background: var(--color-surface-2);
 		color: var(--color-ink-2);
+	}
+	.studio-copy {
+		display: grid;
+		gap: 1px;
+		flex: 1;
+		min-width: 0;
+	}
+	.studio-title {
+		display: inline-flex;
+		align-items: center;
+		gap: 8px;
+		font-weight: 600;
+	}
+	.studio-tag {
+		padding: 0 6px;
+		border: var(--hair-strong);
+		border-radius: var(--radius-sm);
+		color: var(--color-ink-2);
+		font-size: 11px;
+		font-weight: 500;
+		line-height: 16px;
+	}
+	.studio-copy .note {
+		padding: 0;
+	}
+	.studio-arrow {
+		display: grid;
+		place-items: center;
+		color: var(--color-ink-4);
+		flex: none;
+	}
+	.whole-desk {
+		display: grid;
+		gap: 18px;
 	}
 	.name {
 		padding: 0 3px;

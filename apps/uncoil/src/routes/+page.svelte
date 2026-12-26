@@ -48,7 +48,8 @@
 		return desk.some((d) => d.id.startsWith('openrgb:')) || (app.status?.openrgb?.devices.length ?? 0) > 0;
 	});
 	const deskEntries = $derived(showPc ? DESK : DESK.filter((e) => e.id !== 'pc'));
-	const SETTINGS: Entry[] = [entry('settings', Monitor), entry('app', Bell), entry('about', Info)];
+	const appLabel = isMac ? 'Menu bar & notifications' : PAGES.app.label;
+	const SETTINGS: Entry[] = [entry('settings', Monitor), { id: 'app', label: appLabel, icon: Bell }, entry('about', Info)];
 	/** What a device can do before the engine has said (or while it's unplugged): today's defaults per kind. */
 	const DEFAULT_FEATURES: Record<DeviceKind, Feature[]> = {
 		keyboard: ['keymap', 'dial', 'hw_effects'],
@@ -489,8 +490,8 @@
 			<p class="rail-note">Waiting for {shortName(activeDevice.name)} to reconnect. Controls stay paused until it returns.</p>
 		{:else if activeDevice && experimental}
 			<p class="rail-note"><b>{EXPERIMENTAL}.</b> {EXPERIMENTAL_TEXT} Device info has the checks and a link to tell us how it went.</p>
-		{:else if activeDevice}
-			<p class="rail-note">{#if profileText}<b>{profileText}</b><br />{/if}Changes on this {activeDevice.kind === 'mousemat' ? 'mat' : activeDevice.kind}'s pages are saved in the device itself, so they keep working without uncoil.</p>
+		{:else if activeDevice && profileText}
+			<p class="rail-note"><b>{profileText}</b></p>
 		{/if}
 	</nav>
 
@@ -518,7 +519,7 @@
 							onclick={() => {
 								openTab('settings');
 								feature = 'app';
-							}}>Open Tray &amp; notifications</button
+							}}>Open {appLabel}</button
 						>
 					{/if}
 				</div>
@@ -533,7 +534,7 @@
 					{:else if feature === 'studio' && app.config}
 						<StudioView config={app.config} />
 					{:else if feature === 'pc' && app.config}
-						<PcView config={app.config} />
+						<PcView config={app.config} onopensettings={() => { openTab('settings'); feature = 'settings'; }} />
 					{:else if feature === 'devices' && app.config}
 						<DevicesView config={app.config} onopen={openTab} />
 					{:else if feature === 'keys' && activeDevice && app.config}

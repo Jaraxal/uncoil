@@ -22,7 +22,7 @@ export const PAGES: Record<PageId, Page> = {
 	performance: { label: 'Performance' },
 	power: { label: 'Battery & sleep' },
 	dial: { label: 'Dial & screen' },
-	effects: { label: 'Onboard effects' },
+	effects: { label: 'Built-in effects' },
 	info: { label: 'Device info' },
 	settings: { label: 'Display & RGB' },
 	app: { label: 'Tray & notifications' },
