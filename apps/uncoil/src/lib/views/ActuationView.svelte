@@ -15,7 +15,7 @@
 	import { locked } from '#lib/checks.ts';
 	import { keyTitle } from '#lib/keys.ts';
 	import { ms } from '#lib/motion.ts';
-	import type { ActuationDump, ActuationWriteResult, Capabilities, Config, DeskDevice, FeatureCheck, KeyActuation } from '#lib/types.ts';
+	import type { ActuationDump, ActuationWriteResult, Capabilities, Config, DeskDevice, FeatureCheck, KeyActuation, ProfileInfo } from '#lib/types.ts';
 
 	type Scope = 'all' | 'per_key';
 	let { config, deviceId }: { config: Config; deviceId: string } = $props();
@@ -23,7 +23,11 @@
 	let desk = $state<DeskDevice[]>([]);
 	let deskLoaded = $state(false);
 	let caps = $state<Capabilities | null>(null);
+	let profiles = $state<ProfileInfo | null>(null);
+	let profileNeeded = $state(false);
 	let dump = $state<ActuationDump | null>(null);
+	let dumpVersion = $state(0);
+	let hasLoaded = $state(false);
 	let selectedProfile = $state<number | null>(null);
 	let scope = $state<Scope>('all');
 	let selectedIds = $state<Set<number>>(new Set());
@@ -68,13 +72,38 @@
 		const token = ++loadToken;
 		loading = true;
 		loadError = null;
+		openConfirm = null;
+		picked = false;
+		dump = null;
 		try {
 			const c = caps?.id === id ? caps : await daemon<Capabilities>('capabilities', id);
 			if (token !== loadToken) return false;
-			const d = await daemon<ActuationDump>('actuation.dump', id, profile !== null ? { profile } : {});
-			if (token !== loadToken) return false;
 			caps = c;
+			let targetProfile = profile;
+			if (targetProfile === null && c.features.includes('profiles')) {
+				const pInfo = await daemon<ProfileInfo>('profile.list', id);
+				if (token !== loadToken) return false;
+				profiles = pInfo;
+				if (pInfo.active !== null && pInfo.ids.includes(pInfo.active)) {
+					targetProfile = pInfo.active;
+				} else if (pInfo.ids.length === 1) {
+					targetProfile = pInfo.ids[0];
+				} else if (pInfo.ids.length > 1) {
+					profileNeeded = true;
+					loading = false;
+					return false;
+				} else {
+					loadError = 'The keyboard did not report any onboard profiles.';
+					loading = false;
+					return false;
+				}
+			}
+			profileNeeded = false;
+			const d = await daemon<ActuationDump>('actuation.dump', id, targetProfile !== null ? { profile: targetProfile } : {});
+			if (token !== loadToken) return false;
 			dump = d;
+			dumpVersion++;
+			hasLoaded = true;
 			selectedProfile = d.profile;
 			const valid = new Set(d.keys.map((k) => k.key));
 			const kept = new Set([...selectedIds].filter((k) => valid.has(k)));
@@ -83,7 +112,6 @@
 		} catch (e) {
 			if (token !== loadToken) return false;
 			loadError = errorText(e);
-			if (dump && dump.profile !== selectedProfile) selectedProfile = dump.profile;
 			return false;
 		} finally {
 			if (token === loadToken) loading = false;
@@ -95,7 +123,10 @@
 		const id = deviceId;
 		if (present) {
 			caps = null;
+			profiles = null;
+			profileNeeded = false;
 			dump = null;
+			hasLoaded = false;
 			selectedIds = new Set();
 			selectedProfile = null;
 			outcome = null;
@@ -105,8 +136,9 @@
 	});
 
 	function switchProfile(p: number) {
-		if (loading || busy || !Number.isFinite(p) || p === pinnedProfile) return;
+		if (loading || busy || !Number.isFinite(p) || (p === dump?.profile && !loadError)) return;
 		selectedProfile = p;
+		profileNeeded = false;
 		outcome = null;
 		picked = false;
 		openConfirm = null;
@@ -215,8 +247,8 @@
 
 	const overCeiling = $derived(targetValues.some((v) => v > maxTenths));
 
-	// Sync draft when target changes, clamped to the writable range so out-of-range readings stay recoverable.
-	const selectionKey = $derived(`${selectedProfile ?? ''}|${scope}|${[...selectedIds].sort((a, b) => a - b).join(',')}`);
+	// Sync draft whenever the loaded dump or selection changes, clamped to the writable range.
+	const selectionKey = $derived(`${dump?.profile ?? ''}|v${dumpVersion}|${scope}|${[...selectedIds].sort((a, b) => a - b).join(',')}`);
 	$effect(() => {
 		selectionKey;
 		const vals = untrack(() => targetValues);
@@ -294,17 +326,20 @@
 	);
 
 	async function sendWrite(cmd: 'actuation.set' | 'actuation.reset') {
-		if (!dump || !targetRows.length) return;
+		const isReset = cmd === 'actuation.reset';
+		const submitRows = isReset ? restorableRows : targetRows;
+		if (!dump || !submitRows.length) return;
 		const id = deviceId;
 		const profile = dump.profile;
 		const intendedTenths = draftTenths;
 		busy = true;
 		outcome = null;
 		try {
+			const sendAll = scope === 'all' && !(isReset && ambiguousRows.length > 0);
 			const args: Record<string, unknown> = {
 				profile,
-				all: scope === 'all',
-				keys: scope === 'all' ? [] : targetRows.map((k) => `#${k.key}`),
+				all: sendAll,
+				keys: sendAll ? [] : submitRows.map((k) => `#${k.key}`),
 				write: true
 			};
 			if (cmd === 'actuation.set') args.tenths = intendedTenths;
@@ -322,6 +357,7 @@
 			const afterMap = new Map(r.after.map((k) => [k.key, k]));
 			if (dump?.profile === profile) {
 				dump = { ...dump, keys: dump.keys.map((k) => afterMap.get(k.key) ?? k) };
+				dumpVersion++;
 			}
 			picked = false;
 			if (r.unchanged) {
@@ -368,7 +404,7 @@
 
 {#if !pipe.loaded}
 	<p class="loading">Connecting to the engine…</p>
-{:else if pipe.unreachable || !device}
+{:else if pipe.unreachable || (!device && !hasLoaded)}
 	<PipeUnavailable page="actuation" unreachable={pipe.unreachable} />
 {:else}
 	<Workspace
@@ -379,12 +415,17 @@
 	>
 		{#snippet tools()}
 			<div class="tool-row">
-				{#if dump && dump.profiles.length > 1 && pinnedProfile !== null}
+				{#if (dump?.profiles ?? profiles?.ids ?? []).length > 1}
+					{@const profList = dump?.profiles ?? profiles?.ids ?? []}
+					{@const activeProf = dump?.active_profile ?? profiles?.active ?? null}
 					<label class="prof">
 						<span class="sr-only">Onboard profile</span>
-						<select class="input" value={pinnedProfile} disabled={busy || loading} onchange={(e) => switchProfile(Number(e.currentTarget.value))}>
-							{#each dump.profiles as p (p)}
-								<option value={p}>Profile {p}{dump.active_profile === p ? ' (active)' : ''}</option>
+						<select class="input" value={selectedProfile === null ? '' : String(selectedProfile)} disabled={busy || loading} onchange={(e) => switchProfile(Number(e.currentTarget.value))}>
+							{#if selectedProfile === null}
+								<option value="" disabled>Choose profile…</option>
+							{/if}
+							{#each profList as p (p)}
+								<option value={String(p)}>Profile {p}{activeProf === p ? ' (active)' : ''}</option>
 							{/each}
 						</select>
 					</label>
@@ -410,6 +451,8 @@
 		<div class="map" aria-busy={loading}>
 			{#if loadError}
 				<p class="outcome bad" role="alert">{loadError}</p>
+			{:else if profileNeeded}
+				<p class="note">The keyboard didn’t report which profile is active. Pick a profile above to view and edit actuation points.</p>
 			{:else if board && caps && dump}
 				<Keyboard
 					device={board}

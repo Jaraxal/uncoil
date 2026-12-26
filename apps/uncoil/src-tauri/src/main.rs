@@ -72,15 +72,48 @@ fn get_config(seen: tauri::State<ConfigSeen>) -> Result<Config, String> {
     Ok(config)
 }
 
+#[derive(Default)]
+struct CloseTracker {
+    closing: bool,
+    acked: bool,
+    epoch: u64,
+}
+
+#[derive(Default)]
+struct CloseState(Mutex<CloseTracker>);
+
 #[tauri::command]
-fn save_config(app: tauri::AppHandle, seen: tauri::State<ConfigSeen>, config: Config) -> Result<(), String> {
-    use tauri::{Emitter, Manager};
+fn ack_close(close: tauri::State<CloseState>) {
+    if let Ok(mut s) = close.0.lock() {
+        s.acked = true;
+    }
+}
+
+#[tauri::command]
+fn finish_close(window: tauri::WebviewWindow, close: tauri::State<CloseState>, allow: Option<bool>) {
+    if let Ok(mut s) = close.0.lock() {
+        s.acked = true;
+        if allow == Some(false) {
+            s.closing = false;
+            return;
+        }
+        s.closing = true;
+    }
+    let _ = window.destroy();
+}
+
+#[tauri::command]
+fn save_config(
+    app: tauri::AppHandle,
+    seen: tauri::State<ConfigSeen>,
+    config: Config,
+    force: Option<bool>,
+) -> Result<(), String> {
+    use tauri::Manager;
     let mut seen = seen.0.lock().map_err(|_| "settings are locked; try again".to_string())?;
     let now = config_text();
-    if seen.as_ref().is_some_and(|s| *s != now) {
-        // changed outside the window since it loaded: reload instead of overwriting
-        let _ = app.emit("config-changed", ());
-        return Err("config.json was changed outside the app, so the window reloaded it; make the change again.".into());
+    if force != Some(true) && seen.as_ref().is_some_and(|s| *s != now) {
+        return Err("config.json was changed outside the app. Keep your changes or reload the file.".into());
     }
     // The tray remembers the effect being left, so its menu can switch back to the same settings.
     let old = Config::load_reporting().0.effect;
@@ -247,12 +280,6 @@ fn size_to_monitor<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) {
     let _ = window.show();
 }
 
-/// Close the main window once the frontend has flushed any pending debounced config save.
-#[tauri::command]
-fn finish_close(window: tauri::Window) {
-    let _ = window.destroy();
-}
-
 /// The start-with-Windows entry launches the app with this, to start hidden in the tray.
 const TRAY_ARG: &str = "--tray";
 
@@ -267,6 +294,7 @@ fn main() {
         .manage(AppState { settings: Mutex::new(AppSettings::load()) })
         .manage(tray::TrayState::default())
         .manage(ConfigSeen::default())
+        .manage(CloseState::default())
         .setup(|app| {
             use tauri::Manager;
             tray::create(app.handle())?;
@@ -279,21 +307,39 @@ fn main() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            static CLOSING: AtomicBool = AtomicBool::new(false);
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 use tauri::{Emitter, Manager};
                 let hide = window.app_handle().state::<AppState>().settings.lock().is_ok_and(|s| s.hide_on_close());
                 api.prevent_close();
                 if hide {
                     let _ = window.hide();
-                } else if !CLOSING.swap(true, Ordering::SeqCst) {
-                    let _ = window.emit("flush-save", ());
-                    let win = window.clone();
-                    std::thread::spawn(move || {
-                        std::thread::sleep(std::time::Duration::from_millis(400));
-                        let _ = win.destroy();
-                    });
+                    return;
                 }
+                let epoch = {
+                    let state = window.app_handle().state::<CloseState>();
+                    let Ok(mut s) = state.0.lock() else { return };
+                    if s.closing {
+                        return;
+                    }
+                    s.closing = true;
+                    s.acked = false;
+                    s.epoch = s.epoch.wrapping_add(1);
+                    s.epoch
+                };
+                let _ = window.emit("flush-save", ());
+                let win = window.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(1500));
+                    let should_destroy = win
+                        .app_handle()
+                        .state::<CloseState>()
+                        .0
+                        .lock()
+                        .is_ok_and(|s| s.closing && s.epoch == epoch && !s.acked);
+                    if should_destroy {
+                        let _ = win.destroy();
+                    }
+                });
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -305,6 +351,7 @@ fn main() {
             daemon,
             get_app_settings,
             save_app_settings,
+            ack_close,
             finish_close
         ])
         .run(tauri::generate_context!())

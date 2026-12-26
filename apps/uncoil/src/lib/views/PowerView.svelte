@@ -25,6 +25,7 @@
 
 	let caps = $state<Capabilities | null>(null);
 	let power = $state<PowerState | null>(null);
+	let hasLoaded = $state(false);
 	let loadError = $state<string | null>(null);
 	let idle = $state(300);
 	let low = $state(15);
@@ -41,6 +42,7 @@
 
 	async function loadDevice(id: string) {
 		const token = ++loadToken;
+		hasLoaded = false;
 		caps = null;
 		power = null;
 		loadError = null;
@@ -51,6 +53,7 @@
 			if (token !== loadToken) return;
 			caps = c;
 			adopt(p);
+			hasLoaded = true;
 		} catch (e) {
 			if (token !== loadToken) return;
 			loadError = errorText(e);
@@ -141,7 +144,7 @@
 
 {#if !pipe.loaded}
 	<p class="loading">Connecting to the engine…</p>
-{:else if pipe.unreachable || !device}
+{:else if pipe.unreachable || (!device && !hasLoaded)}
 	<PipeUnavailable page="power" unreachable={pipe.unreachable} />
 {:else}
 	<Workspace title={pageTitle('power')} badge={experimentalBadge(deviceId)} subtitle="The sleep timer and low battery warning are saved in the mouse, so they keep working without uncoil.">

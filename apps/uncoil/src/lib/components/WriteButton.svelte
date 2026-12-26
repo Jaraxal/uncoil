@@ -128,7 +128,15 @@
 				<p>{frozenWarning}</p>
 			</div>
 			<div class="row">
-				<button bind:this={confirmBtn} type="button" class="btn" onclick={confirm}>
+				<button
+					bind:this={confirmBtn}
+					type="button"
+					class="btn"
+					onclick={confirm}
+					onkeydown={(e) => {
+						if (e.repeat && (e.key === 'Enter' || e.key === ' ')) e.preventDefault();
+					}}
+				>
 					Confirm
 				</button>
 				<button type="button" class="btn-quiet" onclick={() => close(true)}>Cancel</button>

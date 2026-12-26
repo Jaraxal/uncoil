@@ -98,6 +98,7 @@ function dialFor(dev: string, profile: number): DialState {
 	const p = keymapFor(KB, 1).hypershift?.find((k) => k.name === 'P');
 	if (p) {
 		state.original.set(`${KB}/1/hypershift/${p.key}`, p.function);
+		p.original_function = p.function;
 		p.function = 'key PRINT_SCREEN';
 		p.description = 'Print screen';
 		p.has_original = true;
@@ -198,7 +199,11 @@ export async function mockDaemon(cmd: string, device: string | null, args: Recor
 			const k = findKey(dev, profile, layer, args.key as string);
 			const id = `${dev}/${profile}/${layer}/${k.key}`;
 			const before = structuredClone(k);
-			const target = cmd === 'keymap.set' ? (args.function as string) : (state.original.get(id) ?? k.default_function ?? k.function);
+			const target =
+				cmd === 'keymap.set'
+					? (args.function as string)
+					: (state.original.get(id) ?? (layer === 'normal' ? k.default_function : null) ?? null);
+			if (!target) throw fail(`no recorded original for ${k.name} on the ${layer} layer`);
 			// Left-click guard (every mouse): never leave the normal layer without a button that left-clicks.
 			const isMouse = state.devices.find((d) => d.id === dev)?.kind === 'mouse';
 			if (isMouse && layer === 'normal' && target !== 'button 1' && !keymapFor(dev, profile).normal!.some((r) => r.key !== k.key && r.function === 'button 1')) {
@@ -209,6 +214,7 @@ export async function mockDaemon(cmd: string, device: string | null, args: Recor
 			k.function = target;
 			k.description = describeFunction(target, dev);
 			k.has_original = state.original.has(id);
+			k.original_function = state.original.get(id) ?? null;
 			return { before, after: structuredClone(k), verified: true, unchanged: false };
 		}
 		case 'profile.list':
@@ -269,13 +275,14 @@ export async function mockDaemon(cmd: string, device: string | null, args: Recor
 			if (!p) throw fail(`${dev} does not support dpi or poll_rate`, 'not_supported');
 			const inRange = (d: Dpi) => d.x >= p.dpi_min! && d.x <= p.dpi_max! && d.y >= p.dpi_min! && d.y <= p.dpi_max!;
 			if (args.stages === undefined && args.poll_hz === undefined) {
-				// Live DPI: not stored, like pressing the DPI button.
-				// It still waits for the DPI check, like the daemon's.
+				const isVarstore = state.caps[dev]?.dpi_storage === 'varstore';
+				if (isVarstore) needWrite(args, dev);
 				gate(dev, 'dpi');
+				const before = structuredClone(p);
 				const dpi = args.dpi as Dpi;
 				if (!dpi || !inRange(dpi)) throw fail(`DPI must be between ${p.dpi_min} and ${p.dpi_max}`);
 				p.dpi = { x: Math.round(dpi.x), y: Math.round(dpi.y) };
-				return structuredClone(p);
+				return isVarstore ? write(before, structuredClone(p)) : structuredClone(p);
 			}
 			needWrite(args, dev);
 			const before = structuredClone(p);

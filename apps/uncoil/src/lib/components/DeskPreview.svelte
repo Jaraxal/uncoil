@@ -472,8 +472,8 @@
 	.chosen {
 		position: absolute;
 		border-radius: calc(var(--u) * 0.45);
-		outline: 2px dashed #f4f1ec;
-		box-shadow: 0 0 0 2px rgb(15 14 13 / 0.85);
+		outline: 2px dashed var(--desk-select-outer);
+		box-shadow: 0 0 0 2px var(--desk-select-inner);
 		pointer-events: none;
 	}
 	.dev {
@@ -514,8 +514,8 @@
 	}
 	.handle:hover,
 	.handle.held {
-		outline: 2px dashed #f4f1ec;
-		box-shadow: 0 0 0 2px rgb(15 14 13 / 0.85);
+		outline: 2px dashed var(--desk-select-outer);
+		box-shadow: 0 0 0 2px var(--desk-select-inner);
 		z-index: 1;
 	}
 	.handle:focus-visible {

@@ -31,14 +31,24 @@ function deepEqual(a: unknown, b: unknown): boolean {
 export const effectsEqual = (a: LayerEffect, b: LayerEffect): boolean =>
 	deepEqual($state.snapshot(a), $state.snapshot(b));
 
-/** A plain effect, or a Studio the Lighting page can show as zones (multi-lights compositions belong to Studio). */
+/** A plain effect, or a Studio the Lighting page can show as zones (overlapping or multi-lights compositions belong to Studio). */
 export function zonable(config: Config): boolean {
 	const e = config.effect;
 	if (e.kind !== 'studio') return true;
 	const [base, ...rest] = e.layers;
 	const plain = (l: StudioLayer) => l.enabled && l.opacity >= 1;
-	const lightsLayers = rest.filter((l) => isLightsMask(l.mask)).length;
-	return !!base && base.mask.kind === 'all' && plain(base) && rest.every((l) => plain(l) && zoneMask(l.mask)) && lightsLayers <= 1;
+	if (!base || base.mask.kind !== 'all' || !plain(base)) return false;
+	if (!rest.every((l) => plain(l) && zoneMask(l.mask))) return false;
+	if (rest.filter((l) => isLightsMask(l.mask)).length > 1) return false;
+	const seen = new Set<string>();
+	for (const l of rest) {
+		if (l.mask.kind !== 'devices') continue;
+		for (const id of l.mask.ids) {
+			if (seen.has(id)) return false;
+			seen.add(id);
+		}
+	}
+	return true;
 }
 
 /** The whole-desk effect. */

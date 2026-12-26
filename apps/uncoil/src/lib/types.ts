@@ -350,8 +350,10 @@ export interface KeyMapping {
 	description: string;
 	/** Factory mapping on the normal layer, when recorded in the device definition. */
 	default_function?: string | null;
-	/** True when the journal has a recorded original for this key on this profile and layer. */
+	/** True when the journal has a completed original for this key on this profile and layer. */
 	has_original?: boolean;
+	/** Original mapping recorded before uncoil's first completed write to this key. */
+	original_function?: string | null;
 }
 
 export interface WriteResult<T> {

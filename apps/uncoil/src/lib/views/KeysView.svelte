@@ -38,6 +38,9 @@
 	let profileNeeded = $state(false);
 	let rows = $state<KeyMapping[]>([]);
 	let normal = $state<KeyMapping[]>([]);
+	let loadedProfile = $state<number | null>(null);
+	let loadedLayer = $state<Layer | null>(null);
+	let hasLoaded = $state(false);
 	let loading = $state(false);
 	let loadError = $state<string | null>(null);
 	let selectedId = $state<number | null>(null);
@@ -69,6 +72,11 @@
 		loading = true;
 		loadError = null;
 		openConfirm = null;
+		rows = [];
+		normal = [];
+		selectedId = null;
+		loadedProfile = null;
+		loadedLayer = null;
 		try {
 			const [r, n] = await Promise.all([
 				daemon<KeyMapping[]>('keymap.dump', id, { layer: l, profile }),
@@ -77,7 +85,10 @@
 			if (token !== loadToken) return;
 			rows = r;
 			normal = n ?? r;
-			if (!r.some((k) => k.key === selectedId)) selectedId = r[0]?.key ?? null;
+			loadedProfile = profile;
+			loadedLayer = l;
+			hasLoaded = true;
+			selectedId = r[0]?.key ?? null;
 		} catch (e) {
 			if (token !== loadToken) return;
 			loadError = errorText(e);
@@ -96,6 +107,9 @@
 		caps = null;
 		profiles = null;
 		selectedProfile = null;
+		loadedProfile = null;
+		loadedLayer = null;
+		hasLoaded = false;
 		rows = [];
 		normal = [];
 		selectedId = null;
@@ -150,7 +164,7 @@
 	});
 
 	function switchLayer(next: Layer) {
-		if (busy || next === layer) return;
+		if (busy || (next === layer && !loadError)) return;
 		layer = next;
 		lastLayerByDevice.set(deviceId, next);
 		outcome = null;
@@ -159,7 +173,7 @@
 	}
 
 	function switchProfile(p: number) {
-		if (busy || !Number.isFinite(p) || p === selectedProfile) return;
+		if (busy || !Number.isFinite(p) || (p === selectedProfile && !loadError)) return;
 		selectedProfile = p;
 		profileNeeded = false;
 		outcome = null;
@@ -168,23 +182,30 @@
 	}
 
 	const selected = $derived(rows.find((k) => k.key === selectedId) ?? null);
+	const dataReady = $derived(
+		selectedProfile !== null && loadedProfile === selectedProfile && loadedLayer === layer && !loadError && !loading
+	);
 	const normalById = $derived(new Map(normal.map((k) => [k.key, k.function])));
 	/** Does this key do something other than its normal job on the layer shown? */
 	const changed = (k: KeyMapping) => {
 		if (layer === 'normal') {
+			if (k.original_function) return k.function !== k.original_function;
 			if (k.default_function) return k.function !== k.default_function;
-			if (k.has_original === true) return true;
 			return SPECIAL_FN.test(k.function);
 		}
 		return normalById.get(k.key) !== k.function;
 	};
-	/** Was this key explicitly remapped by the user, separate from its category gel? */
+	/** Was this key explicitly remapped away from its recorded original (or normal default)? */
 	const isUserChanged = (k: KeyMapping) =>
-		layer === 'normal'
-			? k.default_function
-				? k.function !== k.default_function
-				: k.has_original === true
-			: k.has_original === true && normalById.get(k.key) !== k.function;
+		k.original_function
+			? k.function !== k.original_function
+			: layer === 'normal' && !!k.default_function && k.function !== k.default_function;
+	const canRestore = $derived(
+		!!selected &&
+			(selected.has_original
+				? !selected.original_function || selected.function !== selected.original_function
+				: !!selected.default_function && selected.default_function !== selected.function)
+	);
 	const gelOf = (k: KeyMapping): Gel | null => gelFor(k.function, changed(k), deviceId);
 	const action = (k: { function: string; description: string }) => actionName(k.function, k.description, deviceId);
 	const layers = $derived(caps?.keymap_layers ?? ['normal', 'hypershift']);
@@ -320,6 +341,7 @@
 			if (id !== deviceId || profile !== selectedProfile || currentLayer !== layer) return;
 			rows = rows.map((k) => (k.key === r.after.key ? r.after : k));
 			if (currentLayer === 'normal') normal = rows;
+			if (key.key !== selectedId) return;
 			outcome = r.unchanged
 				? { ok: true, text: 'It was already set that way.' }
 				: r.verified
@@ -328,7 +350,7 @@
 						? { ok: false, text: `Requested ${requestedLabel} on Profile ${profile}, but the ${word} reads back: ${action(r.after)}.` }
 						: { ok: false, text: `Requested restore on Profile ${profile}, but the ${word} reads back: ${action(r.after)}.` };
 		} catch (e) {
-			if (id !== deviceId || profile !== selectedProfile || currentLayer !== layer) return;
+			if (id !== deviceId || profile !== selectedProfile || currentLayer !== layer || key.key !== selectedId) return;
 			outcome = { ok: false, text: errorText(e) };
 		} finally {
 			busy = false;
@@ -343,7 +365,7 @@
 
 {#if !pipe.loaded}
 	<p class="loading">Connecting to the engine…</p>
-{:else if pipe.unreachable || !device}
+{:else if pipe.unreachable || (!device && !hasLoaded)}
 	<PipeUnavailable page={isMouse ? 'buttons' : 'keys'} unreachable={pipe.unreachable} />
 {:else}
 	<Workspace title={pageTitle(isMouse ? 'buttons' : 'keys')} badge={experimentalBadge(deviceId)} subtitle="Changes are saved in the {word} itself, so they keep working without uncoil." panelLabel={isMouse ? 'Selected button' : 'Selected key'}>
@@ -501,7 +523,7 @@
 								snapshotKey="{deviceId}|p{selectedProfile}|{layer}|{selected.key}|set|{selected.function}|{draftSpec}"
 								isOpen={openConfirm === 'save'}
 								onopenchange={(open) => (openConfirm = open ? 'save' : openConfirm === 'save' ? null : openConfirm)}
-								disabled={!dirty || isLocked || loading || selectedProfile === null}
+								disabled={!dirty || isLocked || !dataReady}
 								{busy}
 								onconfirm={() => write('keymap.set')}
 							/>
@@ -513,7 +535,7 @@
 								snapshotKey="{deviceId}|p{selectedProfile}|{layer}|{selected.key}|reset|{selected.function}"
 								isOpen={openConfirm === 'reset'}
 								onopenchange={(open) => (openConfirm = open ? 'reset' : openConfirm === 'reset' ? null : openConfirm)}
-								disabled={isLocked || loading || selectedProfile === null}
+								disabled={!canRestore || isLocked || !dataReady}
 								{busy}
 								onconfirm={() => write('keymap.reset')}
 							/>

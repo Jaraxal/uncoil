@@ -185,12 +185,13 @@ impl Journal {
         Ok(())
     }
 
-    /// The mapping a key had before uncoil's first write to it, if uncoil ever wrote it.
+    /// The mapping a key had before uncoil's first completed write to it, if any.
     fn original(&self, device: &str, profile: u8, key: u8, layer: Layer) -> Option<String> {
         let f = std::fs::File::open(self.path.as_ref()?).ok()?;
         std::io::BufReader::new(f).lines().map_while(|l| l.ok()).find_map(|l| {
             let e: JournalEntry = serde_json::from_str(&l).ok()?;
-            (e.device == device
+            (e.state == State::Done
+                && e.device == device
                 && e.cmd == "keymap"
                 && e.profile == Some(profile)
                 && e.key == Some(key)
@@ -199,16 +200,21 @@ impl Journal {
         })
     }
 
-    /// All key ids with a recorded original in the journal for `(device, profile, layer)`.
-    fn keymap_originals(&self, device: &str, profile: u8, layer: Layer) -> HashSet<u8> {
-        let mut out = HashSet::new();
+    /// All keys with a completed original mapping in the journal for `(device, profile, layer)`.
+    fn keymap_originals(&self, device: &str, profile: u8, layer: Layer) -> HashMap<u8, Function> {
+        let mut out = HashMap::new();
         let Some(path) = self.path.as_ref() else { return out };
         let Ok(f) = std::fs::File::open(path) else { return out };
         for l in std::io::BufReader::new(f).lines().map_while(|l| l.ok()) {
             let Ok(e) = serde_json::from_str::<JournalEntry>(&l) else { continue };
-            if e.device == device && e.cmd == "keymap" && e.profile == Some(profile) && e.layer == Some(layer) {
-                if let Some(k) = e.key {
-                    out.insert(k);
+            if e.state == State::Done
+                && e.device == device
+                && e.cmd == "keymap"
+                && e.profile == Some(profile)
+                && e.layer == Some(layer)
+            {
+                if let (Some(k), Ok(orig)) = (e.key, Function::parse_spec(&e.before)) {
+                    out.entry(k).or_insert(orig);
                 }
             }
         }
@@ -353,8 +359,9 @@ pub fn run(
     match cmd {
         Command::KeymapGet(a) => {
             let at = key_of(def, &a.key, a.layer, a.profile)?;
-            let has_original = journal.original(&def.id, a.profile, at.key.id, a.layer).is_some();
-            Ok(Outcome::value(ipc::raw(&read_key_meta(t, tid, at, has_original)?)))
+            let original =
+                journal.original(&def.id, a.profile, at.key.id, a.layer).and_then(|s| Function::parse_spec(&s).ok());
+            Ok(Outcome::value(ipc::raw(&read_key_meta(t, tid, at, original)?)))
         }
         Command::KeymapDump(a) => {
             let km = keymap_of(def)?;
@@ -368,7 +375,7 @@ pub fn run(
                         t,
                         tid,
                         KeyAt { km, key, profile: a.profile, layer: a.layer },
-                        originals.contains(&key.id),
+                        originals.get(&key.id).cloned(),
                     )
                 })
                 .collect::<Result<_>>()?;
@@ -382,8 +389,8 @@ pub fn run(
             let at = key_of(def, &a.key, a.layer, a.profile)?;
             let target = match journal.original(&def.id, a.profile, at.key.id, a.layer) {
                 Some(spec) => Function::parse_spec(&spec).with_context(|| format!("journal entry `{spec}`"))?,
-                None => at.key.default_function().ok_or_else(|| {
-                    anyhow!("no recorded original and no default for {} in the device definition", at.key.name)
+                None => (at.layer == Layer::Normal).then(|| at.key.default_function()).flatten().ok_or_else(|| {
+                    anyhow!("no recorded original for {} on the {} layer", at.key.name, at.layer.as_str())
                 })?,
             };
             write_key(t, tid, def, at, &target, journal, cmd.name())
@@ -1367,9 +1374,9 @@ fn read_key(t: &mut dyn Transport, tid: u8, at: KeyAt) -> Result<KeyMapping> {
     Ok(KeyMapping::new(at.profile, at.key.id, at.key.name.clone(), at.layer, f))
 }
 
-fn read_key_meta(t: &mut dyn Transport, tid: u8, at: KeyAt, has_original: bool) -> Result<KeyMapping> {
+fn read_key_meta(t: &mut dyn Transport, tid: u8, at: KeyAt, original: Option<Function>) -> Result<KeyMapping> {
     let default_function = if at.layer == Layer::Normal { at.key.default_function() } else { None };
-    Ok(read_key(t, tid, at)?.with_meta(default_function, has_original))
+    Ok(read_key(t, tid, at)?.with_meta(default_function, original))
 }
 
 fn write_key(
@@ -1383,8 +1390,9 @@ fn write_key(
 ) -> Result<Outcome> {
     let report = at.km.set_report(tid, at.profile, at.key.id, at.layer, f)?;
     let read = |t: &mut dyn Transport| -> Result<KeyMapping> {
-        let has_original = journal.original(&def.id, at.profile, at.key.id, at.layer).is_some();
-        read_key_meta(t, tid, at, has_original)
+        let original =
+            journal.original(&def.id, at.profile, at.key.id, at.layer).and_then(|s| Function::parse_spec(&s).ok());
+        read_key_meta(t, tid, at, original)
     };
     let mut entry = JournalEntry::new(def, "keymap");
     (entry.profile, entry.key, entry.layer) = (Some(at.profile), Some(at.key.id), Some(at.layer));
@@ -1401,9 +1409,21 @@ fn write_key(
         left_click_guard(t, tid, def, at, &before.function, f)?;
         Ok(vec![(format!("{} {}", at.layer.as_str(), at.key.name), vec![report])])
     };
-    verified_write(t, journal, w, steps, |b, a, _| {
+    let mut out = verified_write(t, journal, w, steps, |b, a, _| {
         format!("profile {} {} {} `{}` -> `{}`", at.profile, at.layer.as_str(), at.key.name, b.function, a.function)
-    })
+    })?;
+    if let Ok(mut r) = serde_json::from_str::<WriteResult<KeyMapping>>(out.result.get()) {
+        if !r.unchanged && r.after.original_function.is_none() {
+            let orig =
+                journal.original(&def.id, at.profile, at.key.id, at.layer).and_then(|s| Function::parse_spec(&s).ok());
+            if let Some(orig) = orig {
+                r.after.original_function = Some(orig);
+                r.after.has_original = true;
+                out.result = ipc::raw(&r);
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// On a mouse's normal layer, refuse to take left click away from the last button that has it.
@@ -2428,6 +2448,7 @@ mod tests {
         )
         .unwrap();
         assert!(written.after.has_original);
+        assert_eq!(written.after.original_function.as_ref().map(|f| f.to_string()).as_deref(), Some("key P"));
         assert_eq!(written.after.default_function.as_ref().map(|f| f.to_string()).as_deref(), Some("key P"));
         let dump: Vec<KeyMapping> = from_raw(
             run(&mut dev, &def, 0x1F, &cmd("keymap.dump", json!({"layer": "normal"})), &j, &mut checks).unwrap().result,
@@ -2435,6 +2456,7 @@ mod tests {
         .unwrap();
         let p = dump.iter().find(|k| k.name == "P").unwrap();
         assert!(p.has_original);
+        assert_eq!(p.original_function.as_ref().map(|f| f.to_string()).as_deref(), Some("key P"));
         assert_eq!(p.default_function.as_ref().map(|f| f.to_string()).as_deref(), Some("key P"));
         let fn_dump: Vec<KeyMapping> = from_raw(
             run(&mut dev, &def, 0x1F, &cmd("keymap.dump", json!({"layer": "fn"})), &j, &mut checks).unwrap().result,
@@ -2443,6 +2465,31 @@ mod tests {
         let fn_p = fn_dump.iter().find(|k| k.name == "P").unwrap();
         assert!(fn_p.default_function.is_none());
         assert!(!fn_p.has_original);
+        assert!(fn_p.original_function.is_none());
+        let restored: WriteResult<KeyMapping> = from_raw(
+            run(
+                &mut dev,
+                &def,
+                0x1F,
+                &cmd("keymap.reset", json!({"key": "P", "layer": "normal", "write": true})),
+                &j,
+                &mut checks,
+            )
+            .unwrap()
+            .result,
+        )
+        .unwrap();
+        assert_eq!(restored.after.function, restored.after.original_function.clone().unwrap());
+        let err = run(
+            &mut dev,
+            &def,
+            0x1F,
+            &cmd("keymap.reset", json!({"key": "DELETE", "layer": "fn", "write": true})),
+            &j,
+            &mut checks,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("no recorded original"), "{err}");
         let _ = std::fs::remove_file(path);
     }
 }

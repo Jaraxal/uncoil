@@ -44,7 +44,21 @@ const history = $state({
 let lastCoalesceKey: string | null = null;
 let lastCoalesceAt = 0;
 
+type LightingSnapshot = Pick<Config, 'effect' | 'brightness' | 'saturation' | 'desk'>;
+
 const snapshotConfig = (config: Config): Config => structuredClone($state.snapshot(config)) as Config;
+const pickLighting = (config: Config): LightingSnapshot => ({
+	effect: structuredClone($state.snapshot(config.effect)),
+	brightness: config.brightness,
+	saturation: config.saturation,
+	desk: structuredClone($state.snapshot(config.desk))
+});
+const applyLighting = (target: Config, snapshot: LightingSnapshot) => {
+	target.effect = structuredClone(snapshot.effect);
+	target.brightness = snapshot.brightness;
+	target.saturation = snapshot.saturation;
+	target.desk = structuredClone(snapshot.desk);
+};
 const isConflictError = (msg: string) => /changed outside|modified externally|conflict/i.test(msg);
 
 export const canUndo = (): boolean => history.undo.length > 0;
@@ -58,15 +72,22 @@ export function clearConfigHistory() {
 }
 
 /**
- * Snapshot the config BEFORE mutating it so Undo returns to that state.
+ * Snapshot the lighting fields BEFORE mutating them so Undo returns to that state without reverting
+ * unrelated settings (display policy, FPS, OpenRGB).
  * Rapid edits sharing the same `coalesceKey` within 500 ms collapse into one undo step.
  */
 export function recordConfigChange(coalesceKey?: string, before?: Config | string) {
 	if (!app.config && before === undefined) return;
 	const beforeJson =
 		typeof before === 'string'
-			? before
-			: JSON.stringify($state.snapshot(before ?? app.config));
+			? (() => {
+					try {
+						return JSON.stringify(pickLighting(JSON.parse(before) as Config));
+					} catch {
+						return before;
+					}
+				})()
+			: JSON.stringify(pickLighting(before ?? app.config!));
 
 	history.redo = [];
 	const now = Date.now();
@@ -94,7 +115,7 @@ export function applyConfigSnapshot(snapshot: Config, options: { save?: boolean 
 
 export function undoConfig(): boolean {
 	if (!app.config) return false;
-	const currentJson = JSON.stringify($state.snapshot(app.config));
+	const currentJson = JSON.stringify(pickLighting(app.config));
 	while (history.undo.length > 0) {
 		const targetJson = history.undo.pop()!;
 		if (targetJson === currentJson) continue;
@@ -102,7 +123,8 @@ export function undoConfig(): boolean {
 		if (history.redo.length > MAX_HISTORY) history.redo.shift();
 		lastCoalesceKey = null;
 		lastCoalesceAt = 0;
-		applyConfigSnapshot(JSON.parse(targetJson) as Config);
+		applyLighting(app.config, JSON.parse(targetJson) as LightingSnapshot);
+		scheduleSave(app.config);
 		return true;
 	}
 	return false;
@@ -110,7 +132,7 @@ export function undoConfig(): boolean {
 
 export function redoConfig(): boolean {
 	if (!app.config) return false;
-	const currentJson = JSON.stringify($state.snapshot(app.config));
+	const currentJson = JSON.stringify(pickLighting(app.config));
 	while (history.redo.length > 0) {
 		const targetJson = history.redo.pop()!;
 		if (targetJson === currentJson) continue;
@@ -118,7 +140,8 @@ export function redoConfig(): boolean {
 		if (history.undo.length > MAX_HISTORY) history.undo.shift();
 		lastCoalesceKey = null;
 		lastCoalesceAt = 0;
-		applyConfigSnapshot(JSON.parse(targetJson) as Config);
+		applyLighting(app.config, JSON.parse(targetJson) as LightingSnapshot);
+		scheduleSave(app.config);
 		return true;
 	}
 	return false;
@@ -213,7 +236,7 @@ export function resetConfigBaseline(config: Config | null, options: { clearHisto
 	if (options.clearHistory !== false) clearConfigHistory();
 }
 
-function drainSaves(): Promise<boolean> {
+function drainSaves(force = false): Promise<boolean> {
 	if (activeSave) return activeSave;
 	activeSave = (async () => {
 		let ok = true;
@@ -222,7 +245,7 @@ function drainSaves(): Promise<boolean> {
 			const json = writeQueueJson;
 			writeQueueConfig = null;
 			writeQueueJson = '';
-			if (json === saveState.savedJson && !app.saveError && !app.saveConflict) {
+			if (!force && json === saveState.savedJson && !app.saveError && !app.saveConflict) {
 				saveState.pending = !!debouncedConfig;
 				continue;
 			}
@@ -230,7 +253,8 @@ function drainSaves(): Promise<boolean> {
 			saveState.saving = true;
 			saveState.status = 'saving';
 			try {
-				await saveConfig(cfg);
+				await saveConfig(cfg, force);
+				force = false;
 				saveState.savedJson = json;
 				app.saveError = null;
 				app.saveConflict = false;
@@ -334,11 +358,12 @@ export async function flushSave(): Promise<boolean> {
 	return !app.saveError && !app.saveConflict;
 }
 
-/** Retry saving the current config (or last attempted snapshot) after an error or conflict. */
-export async function retrySave(): Promise<boolean> {
+/** Retry saving the current config (or last attempted snapshot); forces overwrite after a conflict. */
+export async function retrySave(force?: boolean): Promise<boolean> {
 	clearPendingTimer();
 	const cfg = app.config ? snapshotConfig(app.config) : lastAttemptedConfig;
 	if (!cfg) return false;
+	const shouldForce = force ?? app.saveConflict;
 	const json = JSON.stringify(cfg);
 	debouncedConfig = null;
 	debouncedJson = '';
@@ -346,7 +371,7 @@ export async function retrySave(): Promise<boolean> {
 	writeQueueJson = json;
 	saveState.pending = true;
 	if (activeSave) await activeSave;
-	return drainSaves();
+	return drainSaves(shouldForce);
 }
 
 let unloadRefs = 0;

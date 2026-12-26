@@ -14,7 +14,7 @@ async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T
 }
 
 export const getConfig = () => invoke<Config>('get_config');
-export const saveConfig = (config: Config) => invoke<void>('save_config', { config });
+export const saveConfig = (config: Config, force = false) => invoke<void>('save_config', { config, force });
 /** `connected`: ids of connected devices, so experimental devices with a layout join the desk. */
 /** `external`: the devices OpenRGB reports (`status.openrgb.devices`), drawn as the PC column. */
 export const getDesk = (config: Config, connected: string[] = [], external: OpenRgbDevice[] = []) =>

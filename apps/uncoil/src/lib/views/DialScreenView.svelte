@@ -29,9 +29,12 @@
 	let profiles = $state<ProfileInfo | null>(null);
 	let selectedProfile = $state<number | null>(null);
 	let profileNeeded = $state(false);
+	let loadedProfile = $state<number | null>(null);
+	let hasLoaded = $state(false);
 	let dial = $state<DialState | null>(null);
 	let dialChoice = $state<string | null>(null);
 	let dialLoading = $state(false);
+	let dialError = $state<string | null>(null);
 	let dialBusy = $state(false);
 	let dialNote = $state<Note>(null);
 	let oled = $state<OledState | null>(null);
@@ -52,16 +55,23 @@
 	async function loadDial(id: string, profile: number) {
 		const token = ++dialToken;
 		dialLoading = true;
+		dialError = null;
 		dialNote = null;
 		openConfirm = null;
+		dial = null;
+		dialChoice = null;
+		loadedProfile = null;
 		try {
 			const s = await daemon<DialState>('dial.get', id, { profile });
 			if (token !== dialToken || id !== deviceId) return;
 			dial = s;
 			dialChoice = s.mode;
+			loadedProfile = profile;
+			hasLoaded = true;
 		} catch (e) {
 			if (token !== dialToken || id !== deviceId) return;
-			dialNote = { ok: false, text: errorText(e) };
+			dialError = errorText(e);
+			dialNote = { ok: false, text: dialError };
 		} finally {
 			if (token === dialToken) dialLoading = false;
 		}
@@ -73,10 +83,13 @@
 		caps = null;
 		profiles = null;
 		selectedProfile = null;
+		loadedProfile = null;
+		hasLoaded = false;
 		profileNeeded = false;
 		dial = null;
 		dialChoice = null;
 		dialLoading = false;
+		dialError = null;
 		dialNote = null;
 		oled = null;
 		oledNote = null;
@@ -97,6 +110,7 @@
 			if (o) {
 				oled = o;
 				oledBright = o.brightness ?? 100;
+				hasLoaded = true;
 			}
 			if (!wantDial) return;
 
@@ -138,11 +152,13 @@
 	});
 
 	function switchProfile(p: number) {
-		if (!Number.isFinite(p) || dialBusy || p === selectedProfile) return;
+		if (!Number.isFinite(p) || dialBusy || (p === selectedProfile && !dialError)) return;
 		selectedProfile = p;
 		profileNeeded = false;
 		loadDial(deviceId, p);
 	}
+
+	const dialReady = $derived(!!dial && selectedProfile !== null && loadedProfile === selectedProfile && !dialLoading && !dialError);
 
 	async function saveDial() {
 		if (!dialChoice || selectedProfile === null) return;
@@ -209,7 +225,7 @@
 
 {#if !pipe.loaded}
 	<p class="loading">Connecting to the engine…</p>
-{:else if pipe.unreachable || !device}
+{:else if pipe.unreachable || (!device && !hasLoaded)}
 	<PipeUnavailable page="dial" unreachable={pipe.unreachable} />
 {:else}
 	<Workspace title={pageTitle('dial')} subtitle="Saved in the keyboard, so they work without uncoil.">
@@ -247,7 +263,7 @@
 						<p class="note">
 							What turning the dial does.{#if selectedProfile !== null} Editing Profile {selectedProfile}{profiles?.active === selectedProfile ? ' (active)' : profiles?.active != null ? ` (Profile ${profiles.active} is active)` : ''}.{/if}
 						</p>
-						<fieldset class="card-edit" disabled={dialLocked || dialLoading || dialBusy || selectedProfile === null}>
+						<fieldset class="card-edit" disabled={dialLocked || !dialReady || dialBusy}>
 							<OptionList
 								label="Dial mode"
 								options={dialModes.map((m) => ({ value: m, label: DIAL_MODES[m] ?? m, note: m === 'VOLUME' ? 'Tested' : undefined }))}
@@ -264,7 +280,7 @@
 							snapshotKey="{deviceId}|dial|p{selectedProfile ?? ''}|{dial?.mode ?? ''}|{dialChoice ?? ''}"
 							isOpen={openConfirm === 'dial'}
 							onopenchange={(open) => (openConfirm = open ? 'dial' : openConfirm === 'dial' ? null : openConfirm)}
-							disabled={!dialChoice || selectedProfile === null || dialLoading || dialChoice === dial?.mode || dialLocked}
+							disabled={!dialChoice || !dialReady || dialChoice === dial?.mode || dialLocked}
 							busy={dialBusy}
 							onconfirm={saveDial}
 						/>

@@ -101,7 +101,10 @@
 	}
 
 	$effect(() => {
-		if (!zoned && replacedStudio) replacedStudio = false;
+		if (!zoned) {
+			if (replacedStudio) replacedStudio = false;
+			if (target.kind !== 'desk') target = { kind: 'desk' };
+		}
 	});
 
 	$effect(() => {
@@ -267,7 +270,7 @@
 			{away}
 			{marked}
 			chosen={chosenIds}
-			onpick={target.kind === 'lights' ? pick : undefined}
+			onpick={zoned && target.kind === 'lights' ? pick : undefined}
 			ondevice={zoned && target.kind !== 'lights' ? clickDevice : undefined}
 			pickLabel={target.kind === 'lights' ? 'Your desk. Click or drag to pick lights.' : `Your desk. Click a device to give it its own effect; ${isMac ? 'Cmd-click' : 'Ctrl-click'} to add another.`}
 			onmove={handleMove}

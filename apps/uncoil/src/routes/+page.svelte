@@ -2,7 +2,7 @@
 	import { onMount, untrack, type Component } from 'svelte';
 	import { fade } from 'svelte/transition';
 	import { BatteryMedium, Bell, ChevronDown, CircleDot, Cpu, X, Gauge, Info, Layers, Keyboard as KeyboardIcon, LayoutGrid, Lightbulb, Monitor, Mouse, Palette, RectangleHorizontal, Settings as SettingsIcon, SlidersVertical } from '@lucide/svelte';
-	import { app, connectedIds, deskSources, flushSave, installConfigUndoShortcuts, loadConfig, pollStatus, reloadConfig, retrySave, saveState, scheduleSave } from '#lib/state.svelte.ts';
+	import { app, connectedIds, deskSources, flushSave, hasPendingSave, loadConfig, pollStatus, reloadConfig, retrySave, saveState, scheduleSave } from '#lib/state.svelte.ts';
 	import { daemon, getDesk, inTauri, onConfigChanged } from '#lib/api.ts';
 	import { pipe, loadDevices, shortName } from '#lib/daemon.svelte.ts';
 	import { PAGES, type PageId } from '#lib/pages.ts';
@@ -99,7 +99,7 @@
 		}
 	});
 	const activeDevice = $derived(liveDevice ?? (lastActiveDevice && lastActiveDevice.id === tab ? lastActiveDevice : null));
-	const disconnectedDevice = $derived(tab !== 'desk' && tab !== 'settings' && !liveDevice && activeDevice !== null);
+	const disconnectedDevice = $derived(tab !== 'desk' && tab !== 'settings' && !!app.status && !liveDevice && activeDevice !== null);
 	const displayTabs = $derived.by((): Tab[] =>
 		disconnectedDevice && activeDevice && !tabs.some((t) => t.id === activeDevice.id) ? [...tabs, activeDevice] : tabs
 	);
@@ -242,7 +242,11 @@
 			.then((info) => (profile = { id, info }))
 			.catch(() => (profile = null));
 	});
-	const profileText = $derived(profile && profile.id === activeDevice?.id ? `Profile ${profile.info.active ?? 1} of ${profile.info.max} slots (${profile.info.count} in use).` : '');
+	const profileText = $derived.by(() => {
+		if (!profile || profile.id !== activeDevice?.id) return '';
+		const { active, count, max } = profile.info;
+		return active !== null ? `Profile ${active} of ${max} slots (${count} in use).` : `Active profile unknown · ${count} of ${max} slots in use.`;
+	});
 
 	// The desk (and so the device tabs) follows what is connected: experimental devices with a layout join it.
 	const deskKey = $derived(deskSources().key);
@@ -264,7 +268,6 @@
 		loadConfig();
 		pollStatus();
 		const id = setInterval(pollStatus, 2000);
-		const stopUndo = installConfigUndoShortcuts();
 		const ro = tabsBarEl ? new ResizeObserver(([entry]) => (tabsBarWidth = entry.contentRect.width)) : null;
 		if (ro && tabsBarEl) ro.observe(tabsBarEl);
 		measureTabs();
@@ -276,9 +279,15 @@
 		};
 		window.addEventListener('pagehide', onUnload);
 		window.addEventListener('beforeunload', onUnload);
-		// The tray's effect menu edits config.json; take its version so this window doesn't save over it.
+		// The tray's effect menu edits config.json; preserve dirty edits instead of overwriting them.
 		let unlistenConfig: (() => void) | undefined;
 		onConfigChanged(() => {
+			if (hasPendingSave() || app.saveConflict) {
+				app.saveConflict = true;
+				app.saveError = 'config.json was changed outside the app. Keep your changes or reload the file.';
+				saveState.status = 'conflict';
+				return;
+			}
 			void reloadConfig();
 		}).then((u) => {
 			if (alive) unlistenConfig = u;
@@ -289,8 +298,9 @@
 			Promise.all([import('@tauri-apps/api/event'), import('@tauri-apps/api/core')]).then(([{ listen }, { invoke }]) => {
 				if (!alive) return;
 				listen('flush-save', async () => {
-					await flushSave();
-					await invoke('finish_close').catch(() => {});
+					await invoke('ack_close').catch(() => {});
+					const ok = await flushSave();
+					await invoke('finish_close', { allow: ok }).catch(() => {});
 				}).then((u) => {
 					if (alive) unlistenFlush = u;
 					else u();
@@ -300,7 +310,6 @@
 		return () => {
 			alive = false;
 			clearInterval(id);
-			stopUndo();
 			ro?.disconnect();
 			window.removeEventListener('pagehide', onUnload);
 			window.removeEventListener('beforeunload', onUnload);
@@ -313,13 +322,17 @@
 	let dismissed = $state<string[]>([]);
 	const conflicts = $derived((app.status?.conflicts ?? []).filter((c) => !dismissed.includes(c.app)));
 
-	// Persist every edit (debounced). `saveState.savedJson` only advances once saveConfig succeeds.
+	// Persist every edit (debounced). Use a plain tracker + untrack() so saveState/saveError changes never loop.
+	let lastScheduledJson = '';
 	$effect(() => {
-		if (!app.config || !saveState.savedJson) return;
-		const json = JSON.stringify(app.config);
-		if (json !== saveState.savedJson) {
-			scheduleSave(JSON.parse(json) as Config);
+		if (!app.config || !saveState.savedJson) {
+			lastScheduledJson = '';
+			return;
 		}
+		const json = JSON.stringify(app.config);
+		if (json === lastScheduledJson) return;
+		lastScheduledJson = json;
+		untrack(() => scheduleSave(JSON.parse(json) as Config));
 	});
 
 	const mb = (b: number) => `${(b / 1048576).toFixed(1)} MB`;
@@ -393,7 +406,6 @@
 						bind:this={moreBtnEl}
 						type="button"
 						class="tab more-btn"
-						aria-haspopup="menu"
 						aria-expanded={moreOpen}
 						aria-controls="more-devices-menu"
 						aria-label="More devices ({tabLayout.overflow.length})"
@@ -403,12 +415,12 @@
 						<span>More ({tabLayout.overflow.length})</span><ChevronDown size={14} strokeWidth={1.75} />
 					</button>
 					{#if moreOpen}
-						<div id="more-devices-menu" class="more-menu" role="menu" aria-label="More devices">
+						<div id="more-devices-menu" class="more-menu" aria-label="More devices">
 							{#each tabLayout.overflow as item (item.tab.id)}
 								{@const d = item.tab}
 								{@const Icon = kindIcon[d.kind]}
 								{@const hint = shortcutHint(item.index + 2).trim()}
-								<button type="button" class="more-item" role="menuitem" title={tabTitle(d, item.index)} onclick={() => openTab(d.id)}>
+								<button type="button" class="more-item" title={tabTitle(d, item.index)} onclick={() => openTab(d.id)}>
 									<Icon size={16} strokeWidth={1.75} />
 									<span class="tab-name">{shortName(d.name)}</span>
 									{#if hint}<span class="shortcut">{hint}</span>{/if}
@@ -466,7 +478,7 @@
 			<div class="save-error" role="alert">
 				<p class="selectable">{app.saveConflict ? 'Settings changed outside uncoil.' : "Couldn't save settings."} {app.saveError}</p>
 				<div class="save-error-actions">
-					<button type="button" class="btn-quiet" disabled={saveState.saving} onclick={() => void retrySave()}>Retry</button>
+					<button type="button" class="btn-quiet" disabled={saveState.saving} onclick={() => void retrySave()}>{app.saveConflict ? 'Keep mine' : 'Retry'}</button>
 					<button type="button" class="btn-quiet" disabled={saveState.saving} onclick={() => void reloadConfig()}>Reload</button>
 				</div>
 			</div>
@@ -607,7 +619,7 @@
 	.more-menu {
 		position: absolute;
 		top: calc(100% + 6px);
-		left: 0;
+		right: 0;
 		z-index: 40;
 		display: grid;
 		gap: 2px;
@@ -696,18 +708,22 @@
 		width: 7px;
 		height: 7px;
 		border-radius: 50%;
-		background: var(--color-ink-4);
+		background: transparent;
+		border: 1.5px solid var(--color-ink-3);
 		flex: none;
 	}
 	.dot.on {
 		background: var(--color-ok);
+		border-color: var(--color-ok);
 	}
 	.dot.warn {
 		background: var(--color-warn);
+		border-color: var(--color-warn);
 	}
 	.dot.unknown {
 		background: transparent;
-		box-shadow: inset 0 0 0 1px var(--color-ink-4);
+		border: 1.5px dashed var(--color-ink-3);
+		box-shadow: none;
 	}
 	.right {
 		display: flex;

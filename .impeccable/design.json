@@ -112,7 +112,7 @@
       "ink-3": {
         "role": "neutral",
         "displayName": "Ink 3",
-        "canonical": "#6b655d",
+        "canonical": "#615b53",
         "tonalRamp": [
           "#292724",
           "#44403b",
@@ -247,7 +247,7 @@
       "warn": {
         "role": "status",
         "displayName": "Warn",
-        "canonical": "#b45309",
+        "canonical": "#9a4607",
         "tonalRamp": [
           "#492204",
           "#793806",
@@ -352,7 +352,7 @@
       "ink-3-dark": {
         "role": "neutral",
         "displayName": "Ink 3 dark",
-        "canonical": "#948d83",
+        "canonical": "#a69f95",
         "tonalRamp": [
           "#292723",
           "#44413b",
@@ -514,7 +514,7 @@
     "breakpoints": [
       {
         "name": "panel-stacks",
-        "value": "720px (container: view)"
+        "value": "900px (container: view)"
       },
       {
         "name": "list-one-column",
@@ -526,7 +526,7 @@
       },
       {
         "name": "window",
-        "value": "56% x 62.5% of monitor, 1024x680 to 1600x1000"
+        "value": "1280x800 on 1080p, 1440x900 on 1440p, clamped 1024x680 to 1600x1000"
       }
     ]
   },

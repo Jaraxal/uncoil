@@ -61,12 +61,16 @@
 
 	const fmt = (d: Dpi) => (d.x === d.y ? `${d.x}` : `${d.x}×${d.y}`);
 
+	let lastSentDpi = '';
+	let hasLoaded = $state(false);
+
 	function adopt(p: PerformanceState, parts: { live?: boolean; stages?: boolean; poll?: boolean } = { live: true, stages: true, poll: true }) {
 		perf = p;
 		if (parts.live && p.dpi) {
 			dpiX = p.dpi.x;
 			dpiY = p.dpi.y;
 			dpiLinked = p.dpi.x === p.dpi.y;
+			lastSentDpi = `${p.dpi.x}x${p.dpi.y}`;
 		}
 		if (parts.stages && p.stages) {
 			stages = p.stages.list.map((s) => ({ ...s }));
@@ -79,10 +83,12 @@
 	async function loadDevice(id: string, wantPerf: boolean, wantScroll: boolean) {
 		const token = ++loadToken;
 		clearTimeout(liveTimer);
+		hasLoaded = false;
 		caps = null;
 		perf = null;
 		scroll = null;
 		sawPrecision = false;
+		lastSentDpi = '';
 		loadError = null;
 		liveError = null;
 		dpiOutcome = null;
@@ -101,6 +107,7 @@
 			caps = c;
 			if (p) adopt(p);
 			if (sc) adoptScroll(sc);
+			hasLoaded = true;
 		} catch (e) {
 			if (token !== loadToken) return;
 			loadError = errorText(e);
@@ -146,12 +153,14 @@
 		const id = deviceId;
 		const stored = isStoredDpi;
 		const hasCaps = !!caps;
-		const curX = perf?.dpi?.x;
-		const curY = perf?.dpi?.y;
 		const lockedNow = dpiLocked;
+		const cur = untrack(() => perf?.dpi);
 		clearTimeout(liveTimer);
-		if (!hasCaps || stored || curX === undefined || curY === undefined || lockedNow || (x === curX && y === curY)) return;
+		if (!hasCaps || stored || !cur || lockedNow || (x === cur.x && y === cur.y)) return;
+		const reqKey = `${x}x${y}`;
+		if (reqKey === lastSentDpi) return;
 		liveTimer = setTimeout(async () => {
+			lastSentDpi = reqKey;
 			try {
 				const p = await daemon<PerformanceState>('performance.set', id, { dpi: { x, y } });
 				if (id !== deviceId) return;
@@ -159,6 +168,7 @@
 				liveError = null;
 			} catch (e) {
 				if (id !== deviceId) return;
+				lastSentDpi = '';
 				liveError = errorText(e);
 			}
 		}, 120);
@@ -371,7 +381,7 @@
 
 {#if !pipe.loaded}
 	<p class="loading">Connecting to the engine…</p>
-{:else if pipe.unreachable || !device}
+{:else if pipe.unreachable || (!device && !hasLoaded)}
 	<PipeUnavailable page="performance" unreachable={pipe.unreachable} />
 {:else}
 	<Workspace
@@ -433,7 +443,7 @@
 				{#if pollOptions.length}
 					<section class="card poll" aria-labelledby="poll-title">
 						<h2 id="poll-title" class="section-title">Polling rate</h2>
-						<p class="hint">How many times a second (Hz) the mouse reports its position to the PC. Higher is smoother but uses more CPU{device.connection !== 'wired' ? ' and battery' : ''}.</p>
+						<p class="hint">How many times a second (Hz) the mouse reports its position to the PC. Higher is smoother but uses more CPU{device && device.connection !== 'wired' ? ' and battery' : ''}.</p>
 						<fieldset disabled={pollLocked || pollBusy}>
 							<Segmented label="Polling rate" options={pollOptions} value={String(poll)} onchange={(v) => (poll = Number(v))} />
 						</fieldset>

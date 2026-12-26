@@ -9,7 +9,7 @@ colors:
   surface-3: "#e2ded7"
   ink: "#1f1d1a"
   ink-2: "#514c45"
-  ink-3: "#6b655d"
+  ink-3: "#615b53"
   ink-4: "#a39d94"
   seam: "#e3e0da"
   seam-2: "#cfcac2"
@@ -19,20 +19,21 @@ colors:
   gel-system: "#3a63c4"
   changed: "#1f1d1a"
   ok: "#1f8f3f"
-  warn: "#b45309"
+  warn: "#9a4607"
   ground-dark: "#161514"
   raised-dark: "#1b1a18"
   surface-dark: "#22201e"
   surface-2-dark: "#2b2825"
   ink-dark: "#eeeae4"
   ink-2-dark: "#c2bbb1"
-  ink-3-dark: "#948d83"
+  ink-3-dark: "#a69f95"
   seam-dark: "#2e2b28"
   gel-yours-dark: "#58b06c"
   gel-media-dark: "#e0a33e"
   gel-light-dark: "#cf5aa0"
   gel-system-dark: "#5b84e0"
   changed-dark: "#eeeae4"
+  ok-dark: "#4ab075"
 typography:
   page-title:
     fontFamily: "Segoe UI Variable Display, Segoe UI, system-ui, sans-serif"
@@ -156,7 +157,7 @@ Every panel states honestly where its edits live, using three labels:
 
 ## Layout
 
-The shell is a grid: a 52px top bar (brand, Desk and device tabs with connection dots, engine status, settings), a 208px rail, and the main area. Every feature screen uses the Workspace frame: a title row with its tools, a stage, and an optional details panel of 290-340px on the right. The window opens at about 56% × 62.5% of its monitor (1440 × 900 on 2560 × 1440), clamped between 1024 × 680 and 1600 × 1000. Below 720px of view width the panel stacks under the stage. Lists collapse to one column when their own container is under 600px. Keycap second lines hide on boards under 640px, where the gel tab and the list below still carry the meaning.
+The shell is a grid: a 52px top bar (brand, Desk and device tabs with connection dots, engine status, settings), a 208px rail (164px below 1200px), and the main area. Every feature screen uses the Workspace frame: a title row with its tools, a stage, and an optional details panel of 290-340px on the right. The window opens at 1280 × 800 on 1080p and 1440 × 900 on 1440p, clamped between 1024 × 680 and 1600 × 1000. Below 900px of view width the panel stacks under the stage. Lists collapse to one column when their own container is under 600px. Keycap second lines hide on boards under 640px unless `keepSub` is set (Actuation keeps millimeter depths visible).
 
 ## Elevation & Depth
 

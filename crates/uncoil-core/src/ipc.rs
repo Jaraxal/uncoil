@@ -710,9 +710,12 @@ pub struct KeyMapping {
     /// Factory mapping on the normal layer, when the device definition records one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_function: Option<Function>,
-    /// True when uncoil's journal has a recorded original value for this key on this profile and layer.
+    /// True when uncoil's journal has a completed original mapping for this key on this profile and layer.
     #[serde(default)]
     pub has_original: bool,
+    /// Original mapping recorded by the journal before uncoil's first completed write to this key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original_function: Option<Function>,
 }
 
 impl KeyMapping {
@@ -726,12 +729,14 @@ impl KeyMapping {
             function,
             default_function: None,
             has_original: false,
+            original_function: None,
         }
     }
 
-    pub fn with_meta(mut self, default_function: Option<Function>, has_original: bool) -> KeyMapping {
+    pub fn with_meta(mut self, default_function: Option<Function>, original_function: Option<Function>) -> KeyMapping {
         self.default_function = default_function;
-        self.has_original = has_original;
+        self.has_original = original_function.is_some();
+        self.original_function = original_function;
         self
     }
 }
