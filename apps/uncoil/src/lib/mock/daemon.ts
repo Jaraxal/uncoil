@@ -170,6 +170,10 @@ function findKey(dev: string, profile: number, layer: Layer, key: string): KeyMa
 	return k;
 }
 
+export function clearMockHwEffects() {
+	for (const d of state.devices) d.hw_effect = null;
+}
+
 export async function mockDaemon(cmd: string, device: string | null, args: Record<string, unknown> = {}): Promise<unknown> {
 	await sleep(120 + Math.random() * 120);
 	const layer = ((args.layer as string) === 'fn' ? 'hypershift' : (args.layer as Layer)) ?? 'normal';
@@ -253,7 +257,9 @@ export async function mockDaemon(cmd: string, device: string | null, args: Recor
 			return { effect: d.hw_effect, storage: (args.storage as string) ?? 'session' };
 		}
 		case 'effect.software': {
-			const d = state.devices.find((x) => x.id === resolve(device))!;
+			const dev = resolve(device);
+			needs(dev, 'lighting');
+			const d = state.devices.find((x) => x.id === dev)!;
 			d.hw_effect = null;
 			return { effect: null, storage: 'session' };
 		}

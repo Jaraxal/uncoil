@@ -13,18 +13,22 @@
 	import { pipe, loadDevices, errorText, experimentalBadge } from '#lib/daemon.svelte.ts';
 	import { locked } from '#lib/checks.ts';
 	import { GELS, toHex } from '#lib/effects.ts';
-	import type { Capabilities, EffectState, FeatureCheck, Rgb } from '#lib/types.ts';
+	import type { Capabilities, DeviceKind, EffectState, Feature, FeatureCheck, Rgb } from '#lib/types.ts';
 
 	let { deviceId }: { deviceId: string } = $props();
 
 	onMount(() => {
-		if (!pipe.loaded) loadDevices();
+		loadDevices();
 	});
 	const device = $derived(pipe.devices.find((d) => d.id === deviceId) ?? null);
 	const present = $derived(!!device);
 	let caps = $state<Capabilities | null>(null);
 	let hasLoaded = $state(false);
-	const kind = $derived(device?.kind ?? caps?.kind);
+	let lastKind = $state<DeviceKind | undefined>(undefined);
+	let lastFeatures = $state<Feature[]>([]);
+	const kind = $derived(device?.kind ?? caps?.kind ?? lastKind);
+	const features = $derived(device?.features ?? caps?.features ?? lastFeatures);
+	const canSoftware = $derived(features.includes('lighting'));
 	const word = $derived(kind === 'keyboard' ? 'keyboard' : kind === 'mouse' ? 'mouse' : kind === 'mousemat' ? 'mat' : 'device');
 
 	const LABEL: Record<string, string> = {
@@ -59,18 +63,27 @@
 			loadToken++;
 			caps = null;
 			hasLoaded = false;
+			lastKind = undefined;
+			lastFeatures = [];
 			busy = false;
 			savingOnboard = false;
 			openConfirm = false;
 			note = null;
 		}
 		if (present) {
+			const dev = untrack(() => device);
+			if (dev) {
+				lastKind = dev.kind;
+				lastFeatures = [...dev.features];
+			}
 			const token = ++loadToken;
 			untrack(() => {
 				daemon<Capabilities>('capabilities', id)
 					.then((c) => {
 						if (token !== loadToken || id !== deviceId) return;
 						caps = c;
+						lastKind = c.kind;
+						lastFeatures = [...c.features];
 						hasLoaded = true;
 						if (c.hw_effects.length && !c.hw_effects.includes(name)) {
 							const cur = device?.hw_effect?.split(' ')[0] ?? null;
@@ -82,6 +95,12 @@
 						caps = null;
 					});
 			});
+		} else {
+			loadToken++;
+			caps = null;
+			busy = false;
+			savingOnboard = false;
+			openConfirm = false;
 		}
 	});
 
@@ -141,13 +160,13 @@
 					: mode === 'onboard'
 						? await daemon<EffectState>('effect.hw', id, { effect: spec, storage: 'onboard', write: true })
 						: await daemon<EffectState>('effect.hw', id, { effect: spec });
-			if (id !== deviceId) return;
 			pipe.devices = pipe.devices.map((d) => (d.id === id ? { ...d, hw_effect: r.effect } : d));
+			if (id !== deviceId) return;
 			const fx = r.effect ? (LABEL[r.effect.split(' ')[0]] ?? r.effect).toLowerCase() : null;
 			if (mode === 'software' || !fx) {
 				note = { ok: true, text: 'Back on uncoil’s desk-wide effect.' };
 			} else if (mode === 'onboard') {
-				note = { ok: true, text: `Saved built-in ${fx} to the ${word}’s onboard memory. It is running now.` };
+				note = { ok: true, text: `The ${word} accepted the save for built-in ${fx}; it can’t be read back. It is running now.` };
 			} else {
 				note = { ok: true, text: `Running built-in ${fx} for this session.` };
 			}
@@ -172,7 +191,9 @@
 		title={pageTitle('effects')}
 		scope="session"
 		badge={experimentalBadge(deviceId)}
-		subtitle="Let the {word} run one of its own effects with no CPU use. It won't flow across the desk, and editing desk lighting returns it to uncoil's software effect."
+		subtitle={canSoftware
+			? `Let the ${word} run one of its own effects with no CPU use. It won't flow across the desk, and editing desk lighting returns it to uncoil's software effect.`
+			: `Let the ${word} run one of its own built-in effects.`}
 	>
 		<CheckNotice {deviceId} {caps} features={['hw_effects']} {onchecks} />
 		<div class="card">
@@ -182,6 +203,7 @@
 					options={(caps?.hw_effects ?? []).map((e) => ({ value: e, label: LABEL[e] ?? e }))}
 					value={name}
 					current={runningKind}
+					currentLabel="Running now"
 					onchange={(v) => (name = v)}
 				/>
 				<div class="params">
@@ -222,11 +244,13 @@
 					<div class="action-group">
 						<div class="row">
 							<button type="button" class="btn" disabled={busy || !caps || !name} onclick={() => run('session')}>Run for this session</button>
-							{#if device?.hw_effect}
+							{#if canSoftware && device?.hw_effect}
 								<button type="button" class="btn-quiet" disabled={busy} onclick={() => run('software')}>Back to uncoil's effect</button>
 							{/if}
 						</div>
-						<p class="note">Temporary — unplugging the {word} or editing desk lighting on Lighting or Studio returns it to uncoil's software effect.</p>
+						<p class="note">{canSoftware
+							? `Temporary — unplugging the ${word} or editing desk lighting on Lighting or Studio returns it to uncoil's software effect.`
+							: `Temporary — ends when the ${word} is unplugged.`}</p>
 					</div>
 
 					<div class="save-box">
@@ -234,11 +258,13 @@
 							<span class="label save-title">Save to device</span>
 							<span class="scope-tag">Saved on the device · Works without uncoil</span>
 						</div>
-						<p class="note">Writes this effect into the {word}'s onboard memory so it keeps running without uncoil or after unplugging. While uncoil is running, editing desk lighting still switches back to uncoil's software effect.</p>
+						<p class="note">{canSoftware
+							? `Writes this effect into the ${word}'s onboard memory so it runs whenever uncoil isn't running. While uncoil is running, reconnecting the ${word} or editing desk lighting returns to uncoil's software effect.`
+							: `Writes this effect into the ${word}'s onboard memory so it keeps running without uncoil or after unplugging.`}</p>
 						<WriteButton
 							label="Save to device (keep without uncoil)"
 							summary={saveSummary}
-							warning="Saves this effect in the {word}'s onboard memory so it keeps running without uncoil. Save another effect (or Off) to replace it, or edit desk lighting to return to uncoil's software effect."
+							warning="Saves this effect in the {word}'s onboard memory. uncoil can't read the effect saved there now, so it can't restore it. Save another effect (or Off) to replace it."
 							snapshotKey="{deviceId}|hw|{spec}"
 							isOpen={openConfirm}
 							onopenchange={(open) => (openConfirm = open)}

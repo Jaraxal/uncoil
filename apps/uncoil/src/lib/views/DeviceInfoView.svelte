@@ -101,21 +101,23 @@
 	const leds = $derived(desk ? desk.shapes.length : null);
 	const pid = $derived(s?.product_id ?? info?.product_id ?? null);
 
-	// Sanitized non-PII diagnostics only: never include serial numbers, usernames, hostnames, or paths.
+	// Sanitized non-PII diagnostics only: never include serial numbers, usernames, hostnames, paths, or free-form definition strings.
+	const SAFE_LINKS = new Set(['wired', 'wireless', 'dongle', 'bluetooth', 'fake']);
+	const safeLink = $derived(!s?.connection ? 'none' : SAFE_LINKS.has(s.connection.toLowerCase()) ? s.connection.toLowerCase() : 'other');
+	const safeId = $derived(device.id.replace(/[^a-zA-Z0-9._:-]/g, '_'));
 	const diagnostics = $derived.by(() => {
 		const lines = [
 			`App version: ${__APP_VERSION__}`,
 			`Engine version: ${app.status?.version ?? 'not running'}`,
-			`Device: ${device.name}`,
-			`Device ID: ${device.id}`,
+			`Device ID: ${safeId}`,
 			`Kind: ${device.kind}`,
 			`Support: ${info?.support ?? 'unknown'}`,
 			`Status: ${statusText}`,
-			`Link: ${s?.connection ?? 'none'}`,
+			`Link: ${safeLink}`,
 			`USB product ID: ${pid !== null ? productId(pid) : 'unknown'}`,
 			`Firmware: ${details?.firmware ?? 'unknown'}`,
-			...(device.kind === 'keyboard' || details?.layout_code !== null
-				? [`Layout: ${details?.layout ?? 'unknown'}${details?.layout_code !== null ? ` (code ${details?.layout_code})` : ''}`]
+			...(device.kind === 'keyboard' || details?.layout_code != null
+				? [`Layout: ${details?.layout ?? 'unknown'}${details?.layout_code != null ? ` (code ${details.layout_code})` : ''}`]
 				: []),
 			...(details?.variant ? [`Colour: ${details.variant}`] : []),
 			`Lighting: ${lit ? `${leds ?? 'unknown'} LEDs${s ? `, ${s.fps.toFixed(0)} FPS` : ''}` : 'none'}`,
@@ -222,7 +224,7 @@
 					<div><dt>Device ID</dt><dd class="selectable mono">{device.id}</dd></div>
 					<div><dt>USB product ID</dt><dd class="num selectable">{pid !== null ? productId(pid) : '—'}</dd></div>
 					<div><dt>Firmware version</dt><dd class="num selectable">{details?.firmware ?? '—'}</dd></div>
-					{#if device.kind === 'keyboard' || details?.layout_code !== null}
+					{#if device.kind === 'keyboard' || details?.layout_code != null}
 						<div><dt>Layout code</dt><dd class="num selectable">{details?.layout_code ?? '—'}</dd></div>
 					{/if}
 					<div><dt>Busy retries</dt><dd class="num">{s ? s.busy_retries : '—'}</dd></div>

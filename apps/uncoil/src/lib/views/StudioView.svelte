@@ -236,7 +236,7 @@
 			{away}
 			{marked}
 			paused={preview.state.paused}
-			onpause={() => (preview.state.paused = !preview.state.paused)}
+			onpause={preview.togglePause}
 			onpick={picking(layer?.mask) ? pick : preview.needs('keys') ? (h, phase) => phase === 'start' && preview.press(h.x, h.y) : undefined}
 			pickLabel={picking(layer?.mask) ? 'Your desk. Click or drag to pick lights for this layer.' : 'Your desk. Click a key to preview a key press.'}
 			onmove={handleMove}

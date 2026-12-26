@@ -33,22 +33,21 @@
 	let svg: SVGSVGElement;
 	let dragging = $state(false);
 
+	const wrap = (deg: number) => ((Math.round(deg) % 360) + 360) % 360;
+	const travelDeg = $derived(reverse ? (value + 180) % 360 : value);
+
 	// The needle eases to keyboard and click changes but follows the pointer exactly while dragging.
 	const shown = new Spring(0, { stiffness: 0.18, damping: 0.72 });
 	let lastTarget = 0;
 	$effect(() => {
 		// unwrap so the needle takes the short way round 0/360
-		let target = value;
+		let target = travelDeg;
 		while (target - lastTarget > 180) target -= 360;
 		while (target - lastTarget < -180) target += 360;
 		lastTarget = target;
 		shown.set(target, dragging || reducedMotion() ? { instant: true } : undefined);
 	});
 	const rad = $derived((shown.current * Math.PI) / 180);
-
-	const wrap = (deg: number) => ((Math.round(deg) % 360) + 360) % 360;
-
-	const travelDeg = $derived(reverse ? (value + 180) % 360 : value);
 
 	/** Plain-words direction, in desk terms: x runs left to right, y runs toward you. */
 	const describe = (deg: number) => {
@@ -67,7 +66,7 @@
 		if (dx * dx + dy * dy < 16) return;
 		let deg = (Math.atan2(dy, dx) * 180) / Math.PI;
 		if (e.shiftKey) deg = Math.round(deg / 15) * 15;
-		value = wrap(deg);
+		value = wrap(reverse ? deg + 180 : deg);
 	}
 	function onpointerdown(e: PointerEvent) {
 		if (disabled || e.button !== 0) return;
@@ -109,7 +108,7 @@
 		aria-valuemin={0}
 		aria-valuemax={359}
 		aria-valuenow={value}
-		aria-valuetext="{value} degrees, bands travel {describe(travelDeg)}"
+		aria-valuetext="{value} degrees{reverse ? ' (reversed)' : ''}, bands travel {describe(travelDeg)}"
 		aria-disabled={disabled}
 		aria-describedby="{id}-help"
 		class:dragging

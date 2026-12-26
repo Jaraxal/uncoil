@@ -137,6 +137,14 @@ fn get_app_settings(state: tauri::State<AppState>) -> AppSettings {
     state.settings.lock().map(|s| s.clone()).unwrap_or_default()
 }
 
+fn tauri_theme(theme: settings::Theme) -> Option<tauri::Theme> {
+    match theme {
+        settings::Theme::System => None,
+        settings::Theme::Light => Some(tauri::Theme::Light),
+        settings::Theme::Dark => Some(tauri::Theme::Dark),
+    }
+}
+
 /// Save the app's preferences, and add or remove the start-at-login entry to match.
 #[tauri::command]
 fn save_app_settings(
@@ -144,6 +152,7 @@ fn save_app_settings(
     state: tauri::State<AppState>,
     settings: AppSettings,
 ) -> Result<(), String> {
+    use tauri::Manager;
     use tauri_plugin_autostart::ManagerExt;
     let settings = settings.sanitized();
     // the entry first, so app.json never claims a start-at-login entry that isn't there
@@ -153,8 +162,12 @@ fn save_app_settings(
         r.map_err(|e| format!("could not change the start-at-login entry: {e}"))?;
     }
     settings.save().map_err(|e| format!("could not save {}: {e}", AppSettings::path().display()))?;
+    let theme = settings.theme;
     if let Ok(mut s) = state.settings.lock() {
         *s = settings;
+    }
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.set_theme(tauri_theme(theme));
     }
     Ok(())
 }
@@ -299,8 +312,10 @@ fn main() {
             use tauri::Manager;
             tray::create(app.handle())?;
             battery::spawn(app.handle().clone());
-            if !std::env::args().any(|a| a == TRAY_ARG) {
-                if let Some(window) = app.get_webview_window("main") {
+            let theme = app.state::<AppState>().settings.lock().map(|s| s.theme).unwrap_or_default();
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.set_theme(tauri_theme(theme));
+                if !std::env::args().any(|a| a == TRAY_ARG) {
                     show_window(&window);
                 }
             }

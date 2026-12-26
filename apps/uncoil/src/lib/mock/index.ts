@@ -135,9 +135,12 @@ export async function mockInvoke<T>(cmd: string, args: Record<string, unknown> =
 	switch (cmd) {
 		case 'get_config':
 			return structuredClone(stored ?? defaultConfig()) as T;
-		case 'save_config':
+		case 'save_config': {
 			stored = structuredClone(config!);
+			const { clearMockHwEffects } = await import('./daemon');
+			clearMockHwEffects();
 			return undefined as T;
+		}
 		case 'get_desk':
 			return mockDesk(config, args.connected as string[] | undefined, args.external as OpenRgbDevice[] | undefined) as T;
 		case 'preview_frame': {

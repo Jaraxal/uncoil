@@ -574,7 +574,7 @@
 						<span class="travel-tag">{diagramTag}</span>
 					</div>
 					<div class="travel-body">
-						<svg class="travel-svg" viewBox="0 0 88 120" width="88" height="120" aria-hidden="true">
+						<svg class="travel-svg" viewBox="0 0 94 120" width="94" height="120" aria-hidden="true">
 							<!-- Housing silhouette -->
 							<rect x="16" y="14" width="38" height="96" rx="4" fill="var(--color-surface)" stroke="var(--color-seam-2)" stroke-width="1" />
 							<!-- Writable working range band -->
@@ -590,22 +590,24 @@
 							<line x1="35" y1={TOP_Y} x2="35" y2={BOT_Y} stroke="var(--color-seam-2)" stroke-width="1" />
 							<!-- Scale labels (top / bottom only so labels never overlap) -->
 							<line x1="54" y1={TOP_Y} x2="58" y2={TOP_Y} stroke="var(--color-seam-2)" stroke-width="1" />
-							<text x="61" y={TOP_Y + 3} class="travel-axis">0.0</text>
+							<text x="65" y={TOP_Y + 3} class="travel-axis">0.0</text>
 							<line x1="54" y1={BOT_Y} x2="58" y2={BOT_Y} stroke="var(--color-seam-2)" stroke-width="1" />
-							<text x="61" y={BOT_Y + 3} class="travel-axis">{formatNum(scaleMaxTenths)}</text>
+							<text x="65" y={BOT_Y + 3} class="travel-axis">{formatNum(scaleMaxTenths)}</text>
 							<!-- Top cap bezel -->
 							<line x1="14" y1="14" x2="56" y2="14" stroke="var(--color-ink-4)" stroke-width="1.5" stroke-linecap="round" />
 
 							{#if targetRows.length > 0 && !isMixed}
 								{@const py = travelY(targetValues[0])}
-								{@const ry = targetReleaseValues.length ? travelY(targetReleaseValues[0]) : null}
 								<!-- Travel depression down to stored press point -->
 								<rect x="27" y={TOP_Y} width="16" height={Math.max(2, py - TOP_Y)} fill="var(--color-surface-3)" />
 								<!-- Switch stem cross-section -->
 								<rect x="23" y="4" width="24" height="5" rx="1.5" fill="var(--color-ink-3)" />
 								<rect x="32" y="9" width="6" height={Math.max(4, py - 9)} fill={dirty ? 'var(--color-ink-3)' : 'var(--color-ink-2)'} />
-								{#if ry !== null}
-									<line x1="16" y1={ry} x2="54" y2={ry} stroke="var(--color-ink-3)" stroke-width="1.25" stroke-dasharray="2.5 2" />
+								{#if targetReleaseValues.length > 0}
+									<line x1="16" y1={travelY(targetReleaseValues[0])} x2="54" y2={travelY(targetReleaseValues[0])} stroke="var(--color-ink-3)" stroke-width="1.25" stroke-dasharray="2.5 2" />
+									{#if isReleaseMixed}
+										<line x1="16" y1={travelY(targetReleaseValues[targetReleaseValues.length - 1])} x2="54" y2={travelY(targetReleaseValues[targetReleaseValues.length - 1])} stroke="var(--color-ink-3)" stroke-width="1.25" stroke-dasharray="2.5 2" />
+									{/if}
 								{/if}
 								<line x1="14" y1={py} x2="56" y2={py} stroke="var(--color-ink)" stroke-width="2" />
 								<circle cx="56" cy={py} r="2.5" fill="var(--color-ink)" />

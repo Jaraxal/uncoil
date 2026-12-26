@@ -27,6 +27,7 @@
 	import type { Capabilities, Config, DeskDevice, FeatureCheck, KeyMapping, ProfileInfo, WriteResult } from '#lib/types.ts';
 
 	let { config, deviceId }: { config: Config; deviceId: string } = $props();
+	const isMac = typeof navigator !== 'undefined' && /Mac/i.test(navigator.userAgent);
 
 	const SPECIAL_FN = /^(razer|media|macro|off|power|profile|dpi|lighting|shortcut)\b/;
 
@@ -576,7 +577,7 @@
 		<section class="changes" aria-labelledby="changes-title">
 			<h2 id="changes-title" class="section-title">
 				{layer === 'hypershift' ? (isMouse ? 'What Hypershift changes' : 'What Fn changes') : isMouse ? 'Buttons doing something special' : 'Keys doing something special'}
-				<span class="count">{changes.length} {changes.length === 1 ? unit[0] : unit[1]}{board ? ' · Win and Fn can’t be changed' : ''}</span>
+				<span class="count">{changes.length} {changes.length === 1 ? unit[0] : unit[1]}{board ? (isMac ? ' · Cmd and Fn can’t be changed' : ' · Win and Fn can’t be changed') : ''}</span>
 			</h2>
 			{#if changes.length}
 				<div class="rows">
@@ -634,8 +635,10 @@
 										bind:this={optionEls[idx]}
 										type="button"
 										role="option"
+										tabindex={-1}
 										class:active={idx === activeIndex}
 										aria-selected={o.spec === draftBase}
+										onfocus={() => (activeIndex = idx)}
 										onmouseenter={() => (activeIndex = idx)}
 										onkeydown={(e) => onOptionKeydown(e, idx)}
 										onclick={() => choose(o.spec)}

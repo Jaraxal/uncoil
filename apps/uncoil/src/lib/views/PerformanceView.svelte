@@ -376,6 +376,10 @@
 			: undefined
 	);
 	const scrollSummary = $derived(scroll && scrollDirty ? `Scroll wheel · ${scrollText(scrollChanges)}` : undefined);
+	const hasLiveDpi = $derived(!!perf?.dpi && !isStoredDpi);
+	const hasStoredControls = $derived((!!perf?.dpi && isStoredDpi) || (!!perf?.stages && stagesMax > 0) || pollOptions.length > 0 || hasScroll);
+	const isMixedScope = $derived(hasLiveDpi && hasStoredControls);
+	const pageScope = $derived<'session' | 'device' | undefined>(!perf && !scroll ? undefined : isMixedScope ? undefined : hasLiveDpi ? 'session' : 'device');
 </script>
 
 {#if !pipe.loaded}
@@ -385,7 +389,7 @@
 {:else}
 	<Workspace
 		title={pageTitle('performance')}
-		scope={perf?.dpi && !isStoredDpi && !perf.stages && !pollOptions.length && !hasScroll ? 'session' : 'device'}
+		scope={pageScope}
 		badge={experimentalBadge(deviceId)}
 		subtitle={perf
 			? isStoredDpi
@@ -400,7 +404,14 @@
 			<div class="grid">
 				{#if perf?.dpi}
 					<section class="card live" aria-labelledby="live-title">
-						<h2 id="live-title" class="section-title">Current DPI</h2>
+						{#if isMixedScope}
+							<div class="card-head">
+								<h2 id="live-title" class="section-title">Current DPI</h2>
+								<span class="scope-tag">{isStoredDpi ? 'Saved on the device · Works without uncoil' : 'Temporary · Ends when disconnected'}</span>
+							</div>
+						{:else}
+							<h2 id="live-title" class="section-title">Current DPI</h2>
+						{/if}
 						<fieldset disabled={dpiLocked || dpiBusy}>
 							<Toggle label="Same DPI for X and Y" bind:checked={() => dpiLinked, setDpiLinked} />
 							{#if dpiLinked}
@@ -442,7 +453,14 @@
 
 				{#if pollOptions.length}
 					<section class="card poll" aria-labelledby="poll-title">
-						<h2 id="poll-title" class="section-title">Polling rate</h2>
+						{#if isMixedScope}
+							<div class="card-head">
+								<h2 id="poll-title" class="section-title">Polling rate</h2>
+								<span class="scope-tag">Saved on the device · Works without uncoil</span>
+							</div>
+						{:else}
+							<h2 id="poll-title" class="section-title">Polling rate</h2>
+						{/if}
 						<p class="hint">How many times a second (Hz) the mouse reports its position to the PC. Higher is smoother but uses more CPU{device && device.connection !== 'wired' ? ' and battery' : ''}.</p>
 						<fieldset disabled={pollLocked || pollBusy}>
 							<Segmented label="Polling rate" options={pollOptions} value={String(poll)} onchange={(v) => (poll = Number(v))} />
@@ -464,7 +482,14 @@
 
 				{#if perf?.stages && stagesMax > 0}
 					<section class="card stages" aria-labelledby="stages-title">
-						<h2 id="stages-title" class="section-title">DPI stages</h2>
+						{#if isMixedScope}
+							<div class="card-head">
+								<h2 id="stages-title" class="section-title">DPI stages</h2>
+								<span class="scope-tag">Saved on the device · Works without uncoil</span>
+							</div>
+						{:else}
+							<h2 id="stages-title" class="section-title">DPI stages</h2>
+						{/if}
 						<p class="hint">The mouse's DPI button steps through these. The chosen stage is the one it starts on.</p>
 						<fieldset disabled={dpiLocked || stagesBusy}>
 							<Toggle label="Same DPI for X and Y" bind:checked={() => linked, setLinked} />
@@ -509,7 +534,14 @@
 
 				{#if scroll && hasScroll}
 					<section class="card scroll" aria-labelledby="scroll-title">
-						<h2 id="scroll-title" class="section-title">Scroll wheel</h2>
+						{#if isMixedScope}
+							<div class="card-head">
+								<h2 id="scroll-title" class="section-title">Scroll wheel</h2>
+								<span class="scope-tag">Saved on the device · Works without uncoil</span>
+							</div>
+						{:else}
+							<h2 id="scroll-title" class="section-title">Scroll wheel</h2>
+						{/if}
 						<fieldset disabled={scrollLocked || scrollBusy}>
 							{#if scroll.mode !== null}
 								<Segmented label="Scroll mode" options={MODES} value={mode} onchange={(v) => (mode = v)} />
@@ -581,6 +613,26 @@
 		border-radius: var(--radius-lg);
 		background: var(--color-surface);
 		min-width: 0;
+	}
+	.card-head {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		justify-content: space-between;
+		gap: 6px 10px;
+	}
+	.scope-tag {
+		display: inline-flex;
+		align-items: center;
+		padding: 1px 7px;
+		border: var(--hair);
+		border-radius: var(--radius-sm);
+		background: var(--color-raised);
+		color: var(--color-ink-3);
+		font-size: 11px;
+		font-weight: 500;
+		line-height: 16px;
+		white-space: nowrap;
 	}
 	fieldset {
 		display: grid;

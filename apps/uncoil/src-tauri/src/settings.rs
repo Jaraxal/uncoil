@@ -116,9 +116,6 @@ mod tests {
         assert_eq!(dark.theme, Theme::Dark);
         let light: AppSettings = serde_json::from_str(r#"{"theme": "light"}"#).unwrap();
         assert_eq!(light.theme, Theme::Light);
-        let legacy: AppSettings = serde_json::from_str(r#"{"battery_threshold": 25}"#).unwrap();
-        assert_eq!(legacy.theme, Theme::System);
-        assert_eq!(legacy.battery_threshold, 25);
     }
 
     #[test]

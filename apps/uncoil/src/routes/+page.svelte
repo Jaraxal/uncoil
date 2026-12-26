@@ -4,7 +4,7 @@
 	import { BatteryMedium, Bell, ChevronDown, CircleDot, Cpu, X, Gauge, Info, Layers, Keyboard as KeyboardIcon, LayoutGrid, Lightbulb, Monitor, Mouse, Palette, RectangleHorizontal, Settings as SettingsIcon, SlidersVertical } from '@lucide/svelte';
 	import { app, connectedIds, deskSources, flushSave, hasPendingSave, loadConfig, pollStatus, reloadConfig, retrySave, saveState, scheduleSave } from '#lib/state.svelte.ts';
 	import { daemon, getAppSettings, getDesk, inTauri, onConfigChanged } from '#lib/api.ts';
-	import { pipe, loadDevices, shortName } from '#lib/daemon.svelte.ts';
+	import { clearHwEffects, pipe, loadDevices, shortName } from '#lib/daemon.svelte.ts';
 	import { PAGES, type PageId } from '#lib/pages.ts';
 	import { ms } from '#lib/motion.ts';
 	import LightingView from '#lib/views/LightingView.svelte';
@@ -286,6 +286,7 @@
 		// The tray's effect menu edits config.json; preserve dirty edits instead of overwriting them.
 		let unlistenConfig: (() => void) | undefined;
 		onConfigChanged(() => {
+			clearHwEffects();
 			if (hasPendingSave() || app.saveConflict) {
 				app.saveConflict = true;
 				app.saveError = 'config.json was changed outside the app. Keep your changes or reload the file.';

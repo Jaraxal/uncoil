@@ -1,5 +1,6 @@
 // App-wide state: the config being edited and the daemon's last reported status.
 import { getConfig, getStatus, saveConfig } from './api';
+import { clearHwEffects } from './daemon.svelte';
 import type { Config, Status, OpenRgbDevice } from './types';
 
 export type SaveStatus = 'idle' | 'pending' | 'saving' | 'saved' | 'error' | 'conflict';
@@ -256,6 +257,7 @@ function drainSaves(force = false): Promise<boolean> {
 			saveState.status = 'saving';
 			try {
 				await saveConfig(cfg, force);
+				clearHwEffects();
 				force = false;
 				saveState.savedJson = json;
 				app.saveError = null;

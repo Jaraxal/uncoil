@@ -50,7 +50,7 @@
 
 	const preview = createPreview(() => config);
 	onMount(() => {
-		if (!pipe.loaded) loadDevices();
+		loadDevices();
 		const stopPreview = preview.start();
 		const stopShortcuts = installConfigUndoShortcuts();
 		const stopUnload = installFlushOnUnload();
@@ -223,7 +223,7 @@
 		const k = spec.split(' ')[0];
 		return HW_LABELS[k] ?? k;
 	};
-	const hwOverrides = $derived(pipe.devices.filter((d) => d.hw_effect && deskIds.has(d.id)));
+	const hwOverrides = $derived(pipe.devices.filter((d) => d.hw_effect && d.features.includes('lighting') && deskIds.has(d.id)));
 	let rejoining = $state<Record<string, boolean>>({});
 	let rejoinError = $state<string | null>(null);
 	async function rejoinDesk(id: string) {
@@ -395,7 +395,7 @@
 			{marked}
 			chosen={chosenIds}
 			paused={preview.state.paused}
-			onpause={() => (preview.state.paused = !preview.state.paused)}
+			onpause={preview.togglePause}
 			onpick={zoned && target.kind === 'lights' ? pick : undefined}
 			ondevice={zoned && target.kind !== 'lights' ? clickDevice : undefined}
 			pickLabel={target.kind === 'lights' ? 'Your desk. Click or drag to pick lights.' : `Your desk. Click a device to give it its own effect; ${isMac ? 'Cmd-click' : 'Ctrl-click'} to add another.`}

@@ -28,6 +28,12 @@ export async function loadDevices() {
 	}
 }
 
+export function clearHwEffects() {
+	if (pipe.devices.some((d) => d.hw_effect !== null)) {
+		pipe.devices = pipe.devices.map((d) => (d.hw_effect !== null ? { ...d, hw_effect: null } : d));
+	}
+}
+
 /** "Razer BlackWidow V4 Pro 75%" → "BlackWidow V4 Pro 75%"; "… Chroma Extended" → "… Chroma" (tabs, titles). */
 export const shortName = (name: string) => name.replace(/^Razer /, '').replace(/ Chroma Extended$/, ' Chroma');
 

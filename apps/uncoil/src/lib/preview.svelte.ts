@@ -12,13 +12,20 @@ const KEYS = kindsNeeding('keys');
 const AUDIO = kindsNeeding('audio');
 
 export function createPreview(getConfig: () => Config) {
+	let pausedBySystem = reducedMotion();
 	const state = $state({
 		desk: [] as DeskDevice[],
 		colors: [] as string[][],
-		paused: reducedMotion(),
+		paused: pausedBySystem,
 		/** Simulate typing on random keys for reactive / ripple previews. */
 		simulateTyping: true
 	});
+	function togglePause() {
+		pausedBySystem = false;
+		state.paused = !state.paused;
+		lastNow = performance.now();
+		changes++;
+	}
 	let clock = STILL;
 	let lastNow = performance.now();
 	let presses: PreviewPress[] = [];
@@ -112,7 +119,13 @@ export function createPreview(getConfig: () => Config) {
 		tick();
 		const id = setInterval(tick, 40);
 		const stopMotion = onReducedMotionChange((reduced) => {
-			state.paused = reduced;
+			if (reduced) {
+				if (!state.paused) pausedBySystem = true;
+				state.paused = true;
+			} else if (pausedBySystem) {
+				state.paused = false;
+				pausedBySystem = false;
+			}
 			lastNow = performance.now();
 			changes++;
 		});
@@ -127,6 +140,7 @@ export function createPreview(getConfig: () => Config) {
 		state,
 		start,
 		press,
+		togglePause,
 		uses: (kinds: string[]) => usesKind(getConfig().effect, kinds),
 		/** Does the effect react to key presses or audio (from the effect catalogue)? */
 		needs: (input: 'keys' | 'audio') => usesKind(getConfig().effect, input === 'keys' ? KEYS : AUDIO)

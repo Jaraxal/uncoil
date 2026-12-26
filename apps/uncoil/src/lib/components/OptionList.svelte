@@ -6,9 +6,10 @@
 		options: { value: T; label: string; note?: string }[];
 		value: T | null;
 		current?: T | null;
+		currentLabel?: string;
 		onchange: (v: T) => void;
 	}
-	let { label, options, value, current = null, onchange }: Props = $props();
+	let { label, options, value, current = null, currentLabel = 'On device', onchange }: Props = $props();
 	let buttons: HTMLButtonElement[] = $state([]);
 	// The chosen option takes Tab, or the first when nothing (or something not listed) is chosen.
 	const tabStop = $derived(Math.max(0, options.findIndex((o) => o.value === value)));
@@ -37,7 +38,7 @@
 			<span class="dot" aria-hidden="true"></span>
 			<span class="name">{o.label}</span>
 			{#if o.value === current}
-				<span class="tag now">On device</span>
+				<span class="tag now">{currentLabel}</span>
 			{:else if o.note}
 				<span class="tag">{o.note}</span>
 			{/if}
