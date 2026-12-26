@@ -3,7 +3,17 @@
 // Outside Tauri (plain `bun run dev` in a browser, for design work) calls go to a local mock instead.
 // The mock is a dynamic import, so it ships as a separate chunk the Tauri app never loads.
 import { invoke as tauriInvoke } from '@tauri-apps/api/core';
-import type { AppSettings, BatteryReading, Config, DeskDevice, EngineLog, PreviewPress, Status, OpenRgbDevice } from './types';
+import type {
+	AppSettings,
+	BatteryReading,
+	Config,
+	DeskDevice,
+	EngineLog,
+	ExportedFile,
+	OpenRgbDevice,
+	PreviewPress,
+	Status
+} from './types';
 
 export const inTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 
@@ -38,6 +48,11 @@ export const openConfigDir = () => invoke<void>('open_config_dir');
 export const readEngineLog = (maxLines?: number) => invoke<EngineLog>('read_engine_log', maxLines === undefined ? {} : { maxLines });
 /** Start or restart the installed uncoild background engine (never accepts paths or arbitrary commands). */
 export const controlEngine = (action: 'start' | 'restart') => invoke<void>('control_engine', { action });
+/** Save validated scene export JSON to the user's Downloads folder (or browser download in dev mock). */
+export const exportScenesFile = (filename: string, contents: string) =>
+	invoke<ExportedFile>('export_scenes_file', { filename, contents });
+/** Reveal the most recently exported scene file in Finder / Explorer. */
+export const revealLastExport = () => invoke<void>('reveal_last_export');
 
 /** Called when something outside this window changed config.json (the tray's effect menu). Returns an unsubscribe. */
 export async function onConfigChanged(handler: () => void): Promise<() => void> {

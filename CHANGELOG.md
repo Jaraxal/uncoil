@@ -9,6 +9,10 @@ may change config and device-file formats; such changes are called out under **C
 
 ### Fixed
 
+- **Scene export on macOS (and desktop).** Exporting one or all scenes now saves validated JSON to the
+  Downloads folder through a native Tauri command (`export_scenes_file`) with sanitized, collision-safe
+  filenames and a **Show in Finder** / **Show in Explorer** action, replacing the WKWebView `<a download>`
+  blob path that was silently cancelled on macOS.
 - **`uncoild` reliability, macOS display/audio handling, and log hygiene.** Fixed `CGDisplayIsAsleep(0)`
   treating zero online displays as awake, replaced blind IOKit sleep/wake overrides with online-display
   checks (ignoring Dark Wakes and `IODisplayWrangler` dim transitions), and added a 3 s display-off debounce

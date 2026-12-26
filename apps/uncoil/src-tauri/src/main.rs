@@ -743,6 +743,139 @@ async fn control_engine(action: String) -> Result<(), String> {
         .map_err(|e| format!("engine action failed: {}", sanitize_log_text(&e.to_string())))?
 }
 
+const MAX_SCENE_EXPORT_BYTES: usize = 16 * 1024 * 1024;
+const MAX_EXPORT_COLLISIONS: u32 = 999;
+
+#[derive(Default)]
+struct LastExport(Mutex<Option<std::path::PathBuf>>);
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+struct ExportedFile {
+    filename: String,
+    can_reveal: bool,
+}
+
+fn is_windows_reserved_stem(stem: &str) -> bool {
+    let upper = stem.to_ascii_uppercase();
+    matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (upper.len() == 4
+            && (upper.starts_with("COM") || upper.starts_with("LPT"))
+            && matches!(upper.as_bytes()[3], b'1'..=b'9'))
+}
+
+fn sanitize_export_stem(raw: &str) -> String {
+    let base = raw.rsplit(['/', '\\']).next().unwrap_or(raw);
+    let stripped = if base.len() >= 5 && base.get(base.len() - 5..).is_some_and(|s| s.eq_ignore_ascii_case(".json")) {
+        &base[..base.len() - 5]
+    } else {
+        base
+    };
+    let mut out = String::new();
+    let mut pending_dash = false;
+    for ch in stripped.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' {
+            if pending_dash && !out.is_empty() {
+                out.push('-');
+            }
+            pending_dash = false;
+            out.push(ch);
+        } else if !out.is_empty() {
+            pending_dash = true;
+        }
+    }
+    let trimmed = out.trim_matches(['-', '_', '.']);
+    let capped = if trimmed.len() > 64 { &trimmed[..64] } else { trimmed };
+    let final_stem = capped.trim_end_matches(['-', '_']);
+    if final_stem.is_empty() || is_windows_reserved_stem(final_stem) {
+        "uncoil-scenes".to_string()
+    } else {
+        final_stem.to_string()
+    }
+}
+
+fn validate_scene_export_json(contents: &str) -> Result<(), String> {
+    if contents.trim().is_empty() {
+        return Err("Scene export data is empty.".into());
+    }
+    if contents.len() > MAX_SCENE_EXPORT_BYTES {
+        return Err("Scene export exceeds the 16 MB limit.".into());
+    }
+    let parsed: serde_json::Value =
+        serde_json::from_str(contents).map_err(|_| "Scene export is not valid JSON.".to_string())?;
+    let Some(map) = parsed.as_object() else {
+        return Err("Scene export must be a JSON object.".into());
+    };
+    if map.get("version").and_then(|v| v.as_u64()) != Some(1) {
+        return Err("Scene export has an unsupported format version.".into());
+    }
+    if !map.get("scenes").is_some_and(|v| v.is_array()) {
+        return Err("Scene export is missing its scenes list.".into());
+    }
+    Ok(())
+}
+
+fn write_scene_export_to_dir(
+    dir: &std::path::Path,
+    filename: &str,
+    contents: &str,
+) -> Result<std::path::PathBuf, String> {
+    use std::io::Write;
+    validate_scene_export_json(contents)?;
+    std::fs::create_dir_all(dir)
+        .map_err(|e| format!("Couldn't prepare Downloads folder: {}", sanitize_log_text(&e.to_string())))?;
+    let stem = sanitize_export_stem(filename);
+    for attempt in 0..=MAX_EXPORT_COLLISIONS {
+        let name = if attempt == 0 { format!("{stem}.json") } else { format!("{stem}-{}.json", attempt + 1) };
+        let candidate = dir.join(&name);
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&candidate) {
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("Couldn't save scene file: {}", sanitize_log_text(&e.to_string()))),
+            Ok(mut file) => {
+                if let Err(e) = file.write_all(contents.as_bytes()).and_then(|()| file.sync_all()) {
+                    drop(file);
+                    let _ = std::fs::remove_file(&candidate);
+                    return Err(format!("Couldn't write scene file: {}", sanitize_log_text(&e.to_string())));
+                }
+                return Ok(candidate);
+            }
+        }
+    }
+    Err("Couldn't find an unused filename in Downloads. Rename or remove older scene exports and try again.".into())
+}
+
+#[tauri::command]
+async fn export_scenes_file(app: tauri::AppHandle, filename: String, contents: String) -> Result<ExportedFile, String> {
+    use tauri::Manager;
+    let dir = app
+        .path()
+        .download_dir()
+        .map_err(|e| format!("Couldn't locate your Downloads folder: {}", sanitize_log_text(&e.to_string())))?;
+    let path = tauri::async_runtime::spawn_blocking(move || write_scene_export_to_dir(&dir, &filename, &contents))
+        .await
+        .map_err(|e| format!("Couldn't save scene file: {}", sanitize_log_text(&e.to_string())))??;
+    let saved_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("uncoil-scenes.json").to_string();
+    if let Ok(mut last) = app.state::<LastExport>().0.lock() {
+        *last = Some(path);
+    }
+    Ok(ExportedFile { filename: saved_name, can_reveal: true })
+}
+
+#[tauri::command]
+async fn reveal_last_export(app: tauri::AppHandle) -> Result<(), String> {
+    use tauri::Manager;
+    let path = app
+        .state::<LastExport>()
+        .0
+        .lock()
+        .map_err(|_| "Couldn't access last export path.".to_string())?
+        .clone()
+        .ok_or_else(|| "No exported scene file to show.".to_string())?;
+    tauri::async_runtime::spawn_blocking(move || tauri_plugin_opener::reveal_item_in_dir(&path))
+        .await
+        .map_err(|e| format!("Couldn't show exported file: {}", sanitize_log_text(&e.to_string())))?
+        .map_err(|e| format!("Couldn't show exported file: {}", sanitize_log_text(&e.to_string())))
+}
+
 #[tauri::command]
 fn get_battery_readings(cache: tauri::State<battery::BatteryCache>) -> Vec<battery::BatteryReading> {
     cache.list()
@@ -891,6 +1024,7 @@ fn main() {
         .manage(tray::TrayState::default())
         .manage(ConfigSeen::default())
         .manage(CloseState::default())
+        .manage(LastExport::default())
         .setup(|app| {
             use tauri::Manager;
             #[cfg(target_os = "macos")]
@@ -936,6 +1070,8 @@ fn main() {
             open_config_dir,
             read_engine_log,
             control_engine,
+            export_scenes_file,
+            reveal_last_export,
             ack_close,
             finish_close
         ])
@@ -1192,5 +1328,64 @@ mod tests {
         for bad in ["", "stop", "kill", "Start", "restart && echo hi", "bootstrap"] {
             assert!(validate_engine_action(bad).is_err(), "expected {bad:?} to be rejected");
         }
+    }
+
+    fn unique_test_dir(label: &str) -> std::path::PathBuf {
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("uncoil-export-test-{label}-{}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn sanitize_export_stem_strips_paths_and_reserved_names() {
+        assert_eq!(sanitize_export_stem("../../evil.json"), "evil");
+        assert_eq!(sanitize_export_stem(r"C:\tmp\sub\warm.JSON"), "warm");
+        assert_eq!(sanitize_export_stem("My Warm Scene! 🌙.json"), "My-Warm-Scene");
+        assert_eq!(sanitize_export_stem(""), "uncoil-scenes");
+        assert_eq!(sanitize_export_stem("   .json"), "uncoil-scenes");
+        for reserved in ["CON.json", "nul.json", "COM1.json", "lpt9.JSON", "prn", "AUX"] {
+            assert_eq!(sanitize_export_stem(reserved), "uncoil-scenes", "failed for {reserved}");
+        }
+        let long = format!("{}.json", "a".repeat(80));
+        assert_eq!(sanitize_export_stem(&long), "a".repeat(64));
+        assert_eq!(sanitize_export_stem(&format!("{}é.json", "a".repeat(2))), "aa");
+    }
+
+    #[test]
+    fn write_scene_export_saves_and_avoids_collisions() {
+        let dir = unique_test_dir("save");
+        let payload = "{\"version\":1,\"scenes\":[]}\n";
+        let first = write_scene_export_to_dir(&dir, "warm.json", payload).unwrap();
+        let second = write_scene_export_to_dir(&dir, "warm.json", payload).unwrap();
+        assert_eq!(first.file_name().unwrap(), "warm.json");
+        assert_eq!(second.file_name().unwrap(), "warm-2.json");
+        assert_eq!(std::fs::read_to_string(&first).unwrap(), payload);
+        assert_eq!(std::fs::read_to_string(&second).unwrap(), payload);
+
+        assert!(write_scene_export_to_dir(&dir, "bad.json", "").is_err());
+        assert!(write_scene_export_to_dir(&dir, "bad.json", "not json").is_err());
+        assert!(write_scene_export_to_dir(&dir, "bad.json", "{}").is_err());
+        assert!(write_scene_export_to_dir(&dir, "bad.json", "{\"version\":2,\"scenes\":[]}").is_err());
+        assert!(write_scene_export_to_dir(&dir, "bad.json", "{\"version\":1,\"scenes\":{}}").is_err());
+        let oversized = format!("{{\"version\":1,\"scenes\":[],\"pad\":\"{}\"}}", "x".repeat(MAX_SCENE_EXPORT_BYTES));
+        assert!(write_scene_export_to_dir(&dir, "huge.json", &oversized).is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_scene_export_skips_preexisting_symlink() {
+        let dir = unique_test_dir("symlink");
+        let target = dir.join("never-create.json");
+        let link = dir.join("warm.json");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let payload = "{\"version\":1,\"scenes\":[]}\n";
+        let saved = write_scene_export_to_dir(&dir, "warm.json", payload).unwrap();
+        assert_eq!(saved.file_name().unwrap(), "warm-2.json");
+        assert!(!target.exists());
+        assert_eq!(std::fs::read_to_string(&saved).unwrap(), payload);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
