@@ -524,7 +524,7 @@
 					{/if}
 					{#if dialError}
 						<p class="outcome bad" role="alert">{dialError}</p>
-						<button type="button" class="btn-quiet" disabled={dialLoading || saving || !present} onclick={() => (selectedProfile !== null ? loadDial(deviceId, selectedProfile) : initDevice(deviceId, hasDial, hasOled))}>Retry</button>
+						<button type="button" class="btn-quiet" disabled={dialLoading || saving || !present} onclick={() => (caps && selectedProfile !== null ? loadDial(deviceId, selectedProfile) : initDevice(deviceId, hasDial, hasOled))}>Retry</button>
 					{/if}
 				</section>
 			{/if}

@@ -940,7 +940,7 @@
 							<select
 								class="input"
 								value={selectedProfile === null ? '' : String(selectedProfile)}
-								disabled={busy || loading || staged.size > 0}
+								disabled={busy || loading || staged.size > 0 || !present}
 								onchange={(e) => switchProfile(Number(e.currentTarget.value))}
 							>
 								{#if selectedProfile === null}
@@ -955,7 +955,7 @@
 						<span class="prof-tag">Profile {profiles.ids[0]}{profiles.active === profiles.ids[0] ? ' (active)' : ''}</span>
 					{/if}
 					{#if layers.length > 1}
-						<fieldset class="tool-set" disabled={busy || loading || staged.size > 0}>
+						<fieldset class="tool-set" disabled={busy || loading || staged.size > 0 || !present}>
 							<div class="layer"><Segmented label="Layer" options={layerOptions} value={layer} onchange={switchLayer} /></div>
 						</fieldset>
 					{/if}
@@ -969,7 +969,7 @@
 		<div class="map" aria-busy={loading}>
 			{#if loadError}
 				<p class="outcome bad" role="alert">{loadError}</p>
-				<button type="button" class="btn-quiet" disabled={loading || busy} onclick={() => (selectedProfile !== null ? dumpLayer(deviceId, selectedProfile, layer) : initDevice(deviceId))}>Retry</button>
+				<button type="button" class="btn-quiet" disabled={loading || busy || !present} onclick={() => (caps && selectedProfile !== null ? dumpLayer(deviceId, selectedProfile, layer) : initDevice(deviceId))}>Retry</button>
 			{:else if profileNeeded}
 				<p class="note">The {word} didn’t report which profile is active. Pick a profile above to view and edit its {unit[1]}.</p>
 			{:else if !isMouse}

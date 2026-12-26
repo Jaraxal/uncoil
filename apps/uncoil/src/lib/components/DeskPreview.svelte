@@ -59,8 +59,10 @@
 		/** Optional wheel center crosshair in desk coordinates (`null` = keyboard center). */
 		wheelCenter?: [number, number] | null;
 		onwheelcenter?: (center: [number, number] | null) => void;
+		/** Keep the wheel crosshair visible but non-interactive while picking lights. */
+		wheelPassive?: boolean;
 	}
-	let { desk, colors, away = new Set(), marked, chosen, onpick, ondevice, pickLabel, onmove, onreset, paused = false, onpause, selectionTool = 'brush', onmarquee, wheelCenter, onwheelcenter }: Props = $props();
+	let { desk, colors, away = new Set(), marked, chosen, onpick, ondevice, pickLabel, onmove, onreset, paused = false, onpause, selectionTool = 'brush', onmarquee, wheelCenter, onwheelcenter, wheelPassive = false }: Props = $props();
 
 	let fitEl: HTMLDivElement | undefined = $state();
 	let deskEl: HTMLDivElement | undefined = $state();
@@ -244,7 +246,13 @@
 		return [8.1, 3.1];
 	});
 	const wheelPos = $derived(wheelCenter ?? autoWheelCenter);
-	const wheelPassive = $derived(!!onpick || marqueeActive);
+	const isWheelPassive = $derived(wheelPassive || marqueeActive);
+	const wheelInBounds = $derived(
+		wheelPos[0] >= bounds.x0 - 0.5 &&
+			wheelPos[0] <= bounds.x0 + bounds.w + 0.5 &&
+			wheelPos[1] >= bounds.y0 - 0.5 &&
+			wheelPos[1] <= bounds.y0 + bounds.h + 0.5
+	);
 	let wheelDrag = $state(false);
 	function grabWheel(e: PointerEvent) {
 		if (e.button !== 0 || !onwheelcenter) return;
@@ -490,8 +498,8 @@
 						})}
 					></span>
 				{/if}
-				{#if onwheelcenter}
-					{#if wheelPassive}
+				{#if onwheelcenter && wheelInBounds}
+					{#if isWheelPassive}
 						<span
 							class="wheel-handle passive"
 							class:auto={wheelCenter == null}

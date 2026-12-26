@@ -395,7 +395,7 @@
 		if (scroll.smart_reel !== null) reel = scroll.smart_reel;
 	}
 	function discardAllStored() {
-		if (isStoredDpi) discardDpi();
+		if (displayDpiStorage === 'varstore') discardDpi();
 		discardPoll();
 		discardStages();
 		discardScroll();
@@ -534,6 +534,7 @@
 
 		const outcomes: StagedWriteOutcome[] = [];
 		const savedPrev: PreviousStoredSnapshot = {};
+		let batchInitialDpi: Dpi | null = null;
 
 		saving = true;
 		batchResults = null;
@@ -542,6 +543,7 @@
 				try {
 					const r = await daemon<WriteResult<PerformanceState>>('performance.set', id, { stages: requestedStages, write: true });
 					if (id !== deviceId || tokenAtStart !== loadToken) return;
+					if (r.before.dpi) batchInitialDpi = { ...r.before.dpi };
 					const st = r.after.stages;
 					const back = st ? formatStages(st.list, st.active) : 'no stages';
 					if (r.unchanged) {
@@ -584,7 +586,7 @@
 						adopt(r.after, { live: true });
 						outcomes.push({ id: 'dpi', label: 'Current DPI', status: 'unchanged', detail: `Already set to ${back}.` });
 					} else {
-						const prevDpi = r.before.dpi ? { ...r.before.dpi } : null;
+						const prevDpi = batchInitialDpi ?? (r.before.dpi ? { ...r.before.dpi } : null);
 						if (prevDpi) {
 							savedPrev.dpi = prevDpi;
 							previousSnapshot = { ...savedPrev };

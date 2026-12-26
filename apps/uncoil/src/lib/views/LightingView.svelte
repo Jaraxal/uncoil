@@ -870,6 +870,7 @@
 			paused={preview.state.paused}
 			onpause={preview.togglePause}
 			selectionTool={zoned && target.kind === 'lights' ? selectionTool : 'brush'}
+			wheelPassive={zoned && target.kind === 'lights'}
 			onpick={zoned && target.kind === 'lights' && selectionTool === 'brush' ? pick : undefined}
 			onmarquee={zoned && target.kind === 'lights' && selectionTool === 'marquee' ? handleMarquee : undefined}
 			ondevice={zoned && target.kind !== 'lights' ? clickDevice : undefined}

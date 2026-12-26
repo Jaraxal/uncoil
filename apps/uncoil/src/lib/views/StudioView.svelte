@@ -25,6 +25,7 @@
 		undoConfig
 	} from '#lib/state.svelte.ts';
 	import { createEditableEffect, disconnectedDeviceLabel } from '#lib/zones.svelte.ts';
+	import { MAX_STUDIO_LAYERS } from '#lib/scenes.ts';
 	import {
 		KEY_GROUP_PRESETS,
 		allLightsOf,
@@ -127,7 +128,10 @@
 
 	let adding = $state(false);
 	function addLayer(kind: LayerKind, painted = false) {
-		if (!studio) return;
+		if (!studio || studio.layers.length >= MAX_STUDIO_LAYERS) {
+			adding = false;
+			return;
+		}
 		recordConfigChange();
 		const l: StudioLayer = {
 			name: painted ? 'Painted lights' : (effectInfo(kind)?.label ?? 'Layer'),
@@ -153,7 +157,7 @@
 		// Keep `selectedKey` untouched so moving any layer preserves the selected layer.
 	}
 	function duplicate(i: number) {
-		if (!studio || i < 0 || i >= studio.layers.length) return;
+		if (!studio || studio.layers.length >= MAX_STUDIO_LAYERS || i < 0 || i >= studio.layers.length) return;
 		recordConfigChange();
 		const orig = studio.layers[i];
 		const clone = structuredClone($state.snapshot(orig)) as StudioLayer;
@@ -462,6 +466,7 @@
 			paused={preview.state.paused}
 			onpause={preview.togglePause}
 			selectionTool={picking(layer?.mask) ? selectionTool : 'brush'}
+			wheelPassive={picking(layer?.mask)}
 			onpick={picking(layer?.mask) && selectionTool === 'brush'
 				? pick
 				: !picking(layer?.mask) && preview.needs('keys')
@@ -494,8 +499,8 @@
 			<div class="layers-head">
 				<h2 id="layers-title" class="section-title">Layers <span class="count">top to bottom</span></h2>
 				<div class="row">
-					<button type="button" class="btn-quiet" onclick={() => addLayer('static', true)}><Paintbrush size={14} />Paint lights</button>
-					<button type="button" class="btn-quiet" aria-expanded={adding} onclick={() => (adding = !adding)}><Plus size={14} />Add layer</button>
+					<button type="button" class="btn-quiet" disabled={studio.layers.length >= MAX_STUDIO_LAYERS} onclick={() => addLayer('static', true)}><Paintbrush size={14} />Paint lights</button>
+					<button type="button" class="btn-quiet" disabled={studio.layers.length >= MAX_STUDIO_LAYERS} aria-expanded={adding} onclick={() => (adding = !adding)}><Plus size={14} />Add layer</button>
 				</div>
 			</div>
 			{#if adding}
@@ -585,7 +590,7 @@
 							onclick={() => (soloKey = soloKey === key ? null : key)}
 						>Solo</button>
 						<button type="button" class="ib" aria-label="Rename {l.name}" title="Rename layer" onclick={() => startRename(l, key)}><Pencil size={14} /></button>
-						<button type="button" class="ib" aria-label="Duplicate {l.name}" title="Duplicate layer" onclick={() => duplicate(i)}><Copy size={14} /></button>
+						<button type="button" class="ib" aria-label="Duplicate {l.name}" title="Duplicate layer" disabled={studio.layers.length >= MAX_STUDIO_LAYERS} onclick={() => duplicate(i)}><Copy size={14} /></button>
 						<button
 							type="button"
 							class="ib"

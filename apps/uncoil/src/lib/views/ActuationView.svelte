@@ -78,9 +78,7 @@
 		loadError = null;
 		openConfirm = null;
 		picked = false;
-		if (!dumpFresh || (profile !== null && profile !== dump?.profile)) {
-			dumpFresh = false;
-		}
+		dumpFresh = false;
 		if (profile !== null && profile !== dump?.profile) {
 			dump = null;
 		}
@@ -391,10 +389,13 @@
 		pinnedProfile !== null ? `Profile ${pinnedProfile} · ${pluralKeys(restorableRows.length)} · ${currentLabel} → Recorded original` : undefined
 	);
 
+	const profList = $derived(dumpFresh ? (dump?.profiles ?? profiles?.ids ?? []) : (profiles?.ids ?? dump?.profiles ?? []));
+	const activeProf = $derived(dumpFresh ? (dump?.active_profile ?? profiles?.active ?? null) : (profiles?.active ?? dump?.active_profile ?? null));
+
 	async function sendWrite(cmd: 'actuation.set' | 'actuation.reset') {
 		const isReset = cmd === 'actuation.reset';
 		const submitRows = isReset ? restorableRows : targetRows;
-		if (!dump || !dumpFresh || profileNeeded || !submitRows.length || !caps || !present) return;
+		if (!dump || !dumpFresh || profileNeeded || !!loadError || !submitRows.length || !caps || !present) return;
 		const id = deviceId;
 		const tokenAtStart = loadToken;
 		const sessionAtStart = sessionToken;
@@ -486,9 +487,7 @@
 	>
 		{#snippet tools()}
 			<div class="tool-row">
-				{#if (dump?.profiles ?? profiles?.ids ?? []).length > 1}
-					{@const profList = dump?.profiles ?? profiles?.ids ?? []}
-					{@const activeProf = dump?.active_profile ?? profiles?.active ?? null}
+				{#if profList.length > 1}
 					<label class="prof">
 						<span class="sr-only">Onboard profile</span>
 						<select class="input" value={selectedProfile === null ? '' : String(selectedProfile)} disabled={busy || loading || !present} onchange={(e) => switchProfile(Number(e.currentTarget.value))}>
@@ -500,8 +499,8 @@
 							{/each}
 						</select>
 					</label>
-				{:else if dump && dump.profiles.length === 1}
-					<span class="prof-tag">Profile {dump.profiles[0]}{dump.active_profile === dump.profiles[0] ? ' (active)' : ''}</span>
+				{:else if profList.length === 1}
+					<span class="prof-tag">Profile {profList[0]}{activeProf === profList[0] ? ' (active)' : ''}</span>
 				{/if}
 				<fieldset class="scope-set" disabled={loading || busy || !dumpFresh || profileNeeded || !present}>
 					<div class="scope">
@@ -740,7 +739,7 @@
 					<p class="note">Click keys on the diagram (or press Space/Enter) to select one or more keys.</p>
 				{/if}
 
-				<fieldset class="edit" disabled={isLocked || loading || busy || !dumpFresh || profileNeeded || !caps || !present || targetRows.length === 0}>
+				<fieldset class="edit" disabled={isLocked || loading || busy || !dumpFresh || profileNeeded || !!loadError || !caps || !present || targetRows.length === 0}>
 					<div class="slider-row">
 						<div class="sl">
 							<Slider
@@ -750,7 +749,7 @@
 								step={stepTenths / 10}
 								format={(v) => `${v.toFixed(1)} mm`}
 								ends={['Earlier', 'Deeper']}
-								disabled={isLocked || loading || busy || !dumpFresh || profileNeeded || !caps || !present || targetRows.length === 0}
+								disabled={isLocked || loading || busy || !dumpFresh || profileNeeded || !!loadError || !caps || !present || targetRows.length === 0}
 								bind:value={() => draftTenths / 10, setDraftMm}
 							/>
 						</div>
@@ -788,7 +787,7 @@
 						snapshotKey="{deviceId}|p{pinnedProfile ?? ''}|{scope}|{[...selectedIds].sort((a, b) => a - b).join(',')}|set|{draftTenths}|{currentLabel}"
 						isOpen={openConfirm === 'save'}
 						onopenchange={(open) => (openConfirm = open ? 'save' : openConfirm === 'save' ? null : openConfirm)}
-						disabled={!dirty || isLocked || loading || !dump || !dumpFresh || profileNeeded || !caps || !present}
+						disabled={!dirty || isLocked || loading || !dump || !dumpFresh || profileNeeded || !!loadError || !caps || !present}
 						{busy}
 						onconfirm={() => sendWrite('actuation.set')}
 					/>
@@ -800,7 +799,7 @@
 						snapshotKey="{deviceId}|p{pinnedProfile ?? ''}|{scope}|{[...selectedIds].sort((a, b) => a - b).join(',')}|reset|{restorableRows.map((k) => `${k.key}:${k.press_tenths}`).join(',')}"
 						isOpen={openConfirm === 'restore'}
 						onopenchange={(open) => (openConfirm = open ? 'restore' : openConfirm === 'restore' ? null : openConfirm)}
-						disabled={restorableRows.length === 0 || isLocked || loading || !dump || !dumpFresh || profileNeeded || !caps || !present}
+						disabled={restorableRows.length === 0 || isLocked || loading || !dump || !dumpFresh || profileNeeded || !!loadError || !caps || !present}
 						{busy}
 						onconfirm={() => sendWrite('actuation.reset')}
 					/>

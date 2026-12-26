@@ -19,7 +19,7 @@ export const MAX_SCENES = 50;
 export const MAX_IMPORTED_SCENES = MAX_SCENES;
 export const MAX_IMPORT_BYTES = 2 * 1024 * 1024;
 
-const MAX_STUDIO_LAYERS = 64;
+export const MAX_STUDIO_LAYERS = 64;
 const MAX_COLOR_LIST_LEN = 32;
 const MAX_ID_OR_SHAPE_LEN = 128;
 const MAX_MASK_ITEMS = 512;

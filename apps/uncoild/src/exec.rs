@@ -2489,16 +2489,10 @@ mod tests {
         pending.after = "button 5".into();
         j.record(&pending, State::Pending);
         j.record(&JournalEntry { after: "applied: button 5; read back failed".into(), ..pending }, State::Failed);
-        // Simulate hardware actually having applied button 5, then user writes button 6 cleanly.
-        run(
-            &mut dev,
-            &def,
-            0x1F,
-            &cmd("keymap.set", json!({"key": "BACK", "function": "button 5", "write": true})),
-            &j,
-            &mut checks,
-        )
-        .unwrap();
+        // Simulate hardware actually having applied button 5 (without a clean Done journal entry),
+        // then user writes button 6 cleanly.
+        let (f, data) = uncoil_core::features::keymap::Function::MouseButton { button: 5 }.encode();
+        dev.set_key(1, 4, 0, f, &data);
         let written: WriteResult<KeyMapping> = from_raw(
             run(
                 &mut dev,

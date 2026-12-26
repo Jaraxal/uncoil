@@ -251,6 +251,7 @@ const stripScenes = (json: string): string => {
 
 function drainSaves(force = false): Promise<boolean> {
 	if (activeSave) return activeSave;
+	if (!force && app.saveConflict) return Promise.resolve(false);
 	activeSave = (async () => {
 		let ok = true;
 		while (writeQueueConfig) {
@@ -315,6 +316,9 @@ export async function reloadConfig(options: { onlyIfClean?: boolean } = {}): Pro
 		try {
 			const loaded = await getConfig();
 			if (editGeneration !== gen || hasPendingSave() || app.saveConflict) {
+				clearPendingTimer();
+				writeQueueConfig = null;
+				writeQueueJson = '';
 				app.saveConflict = true;
 				app.saveError = 'config.json was changed outside the app. Keep your changes or reload the file.';
 				saveState.status = 'conflict';
@@ -360,9 +364,10 @@ export function scheduleSave(config: Config) {
 		saveState.status = 'pending';
 	}
 	clearPendingTimer();
+	if (app.saveConflict) return;
 	saveTimer = setTimeout(() => {
 		saveTimer = undefined;
-		if (!debouncedConfig) return;
+		if (!debouncedConfig || app.saveConflict) return;
 		writeQueueConfig = debouncedConfig;
 		writeQueueJson = debouncedJson;
 		debouncedConfig = null;

@@ -353,12 +353,46 @@ fn is_home_boundary_next(s: &str, byte_idx: usize) -> bool {
     }
 }
 
-fn is_generic_name_stop(c: char) -> bool {
-    c == '/' || c == '\\' || c.is_whitespace() || matches!(c, '"' | '\'' | ',' | ';' | ')' | ']' | '}')
+fn is_generic_name_stop_for(c: char, open_quote: Option<char>) -> bool {
+    c == '/'
+        || c == '\\'
+        || c.is_whitespace()
+        || matches!(c, '"' | ',' | ';' | ')' | ']' | '}')
+        || (c == '\'' && open_quote == Some('\''))
 }
 
-fn is_extended_name_disallowed(c: char) -> bool {
-    is_generic_name_stop(c) || matches!(c, '(' | '[' | '{' | ':' | '=' | '<' | '>' | '|')
+fn is_extended_name_disallowed_for(c: char, open_quote: Option<char>) -> bool {
+    is_generic_name_stop_for(c, open_quote) || matches!(c, '(' | '[' | '{' | ':' | '=' | '<' | '>' | '|')
+}
+
+fn scan_extended_home_name(
+    s: &str,
+    name_start: usize,
+    from: usize,
+    is_windows: bool,
+    open_quote: Option<char>,
+) -> Option<usize> {
+    let mut peek = from;
+    let mut last_was_space = false;
+    while peek < s.len() && peek - name_start <= 64 {
+        let ch = s[peek..].chars().next().expect("valid char boundary");
+        if ch == ' ' {
+            last_was_space = true;
+            peek += 1;
+            continue;
+        }
+        let is_sep = ch == '/' || (is_windows && ch == '\\');
+        let is_close_quote = open_quote.is_some_and(|q| ch == q);
+        if (is_sep || is_close_quote) && !last_was_space {
+            return Some(peek);
+        }
+        if is_extended_name_disallowed_for(ch, open_quote) {
+            break;
+        }
+        last_was_space = false;
+        peek += ch.len_utf8();
+    }
+    None
 }
 
 fn match_repeated_sep(s: &str, idx: usize, allow_backslash: bool) -> Option<usize> {
@@ -410,11 +444,21 @@ fn sanitize_log_text_with_homes(input: &str, homes: &[&str]) -> String {
     let mut i = 0;
     while i < input.len() {
         let mut matched = false;
+        let prev_ch = if i == 0 { None } else { input[..i].chars().next_back() };
+        let open_quote = match prev_ch {
+            Some('"') => Some('"'),
+            Some('\'') => Some('\''),
+            _ => None,
+        };
         if is_home_boundary_prev(input, i) {
             for cand in &candidates {
                 let end = i + cand.len();
+                let is_windows = cand.contains('\\') || cand.as_bytes().get(1) == Some(&b':');
+                let continues_spaced_name = input.as_bytes().get(end) == Some(&b' ')
+                    && scan_extended_home_name(input, end, end, is_windows, open_quote).is_some();
                 if input.get(i..end).is_some_and(|slice| slice.eq_ignore_ascii_case(cand))
                     && is_home_boundary_next(input, end)
+                    && !continues_spaced_name
                 {
                     let next_byte = input.as_bytes().get(end).copied();
                     if matches!(next_byte, Some(b'/') | Some(b'\\')) {
@@ -470,47 +514,22 @@ fn sanitize_log_text_with_homes(input: &str, homes: &[&str]) -> String {
         };
 
         if let Some((plen, is_windows)) = prefix {
+            let open_quote = match prev_ch {
+                Some('"') => Some('"'),
+                Some('\'') => Some('\''),
+                _ => None,
+            };
             let name_start = j + plen;
             let mut name_end = name_start;
             while name_end < stage.len() {
                 let ch = stage[name_end..].chars().next().expect("valid char boundary");
-                if is_generic_name_stop(ch) {
+                if is_generic_name_stop_for(ch, open_quote) {
                     break;
                 }
                 name_end += ch.len_utf8();
             }
             if name_end > name_start && bytes.get(name_end) == Some(&b' ') {
-                let open_quote = match prev_ch {
-                    Some('"') => Some('"'),
-                    Some('\'') => Some('\''),
-                    _ => None,
-                };
-                let mut peek = name_end;
-                let mut last_was_space = false;
-                let mut accepted = None;
-                while peek < stage.len() && peek - name_start <= 64 {
-                    let ch = stage[peek..].chars().next().expect("valid char boundary");
-                    if ch == ' ' {
-                        if last_was_space {
-                            break;
-                        }
-                        last_was_space = true;
-                        peek += 1;
-                        continue;
-                    }
-                    let is_sep = ch == '/' || (is_windows && ch == '\\');
-                    let is_close_quote = open_quote.is_some_and(|q| ch == q);
-                    if (is_sep || is_close_quote) && !last_was_space {
-                        accepted = Some(peek);
-                        break;
-                    }
-                    if is_extended_name_disallowed(ch) {
-                        break;
-                    }
-                    last_was_space = false;
-                    peek += ch.len_utf8();
-                }
-                if let Some(ext_end) = accepted {
+                if let Some(ext_end) = scan_extended_home_name(&stage, name_start, name_end, is_windows, open_quote) {
                     name_end = ext_end;
                 }
             }
@@ -1052,6 +1071,11 @@ mod tests {
         assert_eq!(s("quoted \"/Users/Jane Doe\"", &[]), "quoted \"~\"");
         assert_eq!(s("see /Users/alice and /tmp/foo", &[]), "see ~ and /tmp/foo");
         assert_eq!(s("loaded /Users/alice (read/write)", &[]), "loaded ~ (read/write)");
+        assert_eq!(s("/Users/Jane Doe/Library/x", &["/Users/Jane"]), "~/Library/x");
+        assert_eq!(s("plain /Users/Jane and foo", &["/Users/Jane"]), "plain ~ and foo");
+        assert_eq!(s("/Users/Sean O'Brien/Library/x", &[]), "~/Library/x");
+        assert_eq!(s("'/home/dev'", &[]), "'~'");
+        assert_eq!(s("/Users/Jane  Doe/Library/x", &[]), "~/Library/x");
         assert_eq!(s("café — opened Razer Test (00AA, wired) ✓", &[]), "café — opened Razer Test (00AA, wired) ✓");
     }
 
