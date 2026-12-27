@@ -67,7 +67,7 @@
 	// Desk devices first (their order), then connected devices that have no place on the desk.
 	const tabs = $derived.by((): Tab[] => {
 		// Devices driven through OpenRGB sit on the desk but have no pages of their own (Devices lists them).
-		const list: Tab[] = desk.filter((d) => !d.id.startsWith('openrgb:')).map((d) => ({ id: d.id, name: d.name, kind: d.kind, desk: d, info: pipe.devices.find((p) => p.id === d.id) ?? null }));
+		const list: Tab[] = desk.filter((d) => !d.id.startsWith('openrgb:') && live(d.id)).map((d) => ({ id: d.id, name: d.name, kind: d.kind, desk: d, info: pipe.devices.find((p) => p.id === d.id) ?? null }));
 		for (const p of pipe.devices) if (live(p.id) && !desk.some((d) => d.id === p.id)) list.push({ id: p.id, name: p.name, kind: p.kind, desk: null, info: p });
 		return list;
 	});
@@ -103,18 +103,18 @@
 	});
 
 	// Keep pipe.devices in sync with hot-plug/unplug and daemon restarts.
-	const connKey = $derived(`${app.status ? '1' : '0'}:${connectedIds().join(',')}`);
+	const connKey = $derived(`${app.status?.pid ?? ''}:${connectedIds().join(',')}`);
 	$effect(() => {
 		connKey;
 		if (!app.statusKnown) return;
-		if (!app.status) {
-			pipe.devices = [];
-			pipe.loaded = true;
-			pipe.unreachable = true;
-			return;
-		}
 		untrack(() => {
-			loadDevices();
+			if (app.status) {
+				void loadDevices();
+			} else {
+				pipe.devices = [];
+				pipe.loaded = true;
+				pipe.unreachable = true;
+			}
 		});
 	});
 
@@ -140,7 +140,11 @@
 		// rebuilds every tab's device object, so the open device page reloaded and lost unsaved edits.
 		const src = untrack(deskSources);
 		const config = untrack(() => $state.snapshot(app.config)) as Config;
-		getDesk(config, src.connected, src.external).then((d) => (desk = d));
+		let current = true;
+		void getDesk(config, src.connected, src.external).then((d) => {
+			if (current) desk = d;
+		});
+		return () => { current = false; };
 	});
 
 	onMount(() => {

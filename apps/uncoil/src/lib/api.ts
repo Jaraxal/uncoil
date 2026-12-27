@@ -19,6 +19,7 @@ export const saveConfig = (config: Config) => invoke<void>('save_config', { conf
 /** `external`: the devices OpenRGB reports (`status.openrgb.devices`), drawn as the PC column. */
 export const getDesk = (config: Config, connected: string[] = [], external: OpenRgbDevice[] = []) =>
 	invoke<DeskDevice[]>('get_desk', { config, connected, external });
+export const getDeviceNames = () => invoke<Record<string, string>>('get_device_names');
 /** Hex colour per shape per device, same order as `getDesk`, from the real effect engine. */
 /** `presses` simulate key presses (reactive, ripple); `audio` simulates the audio level 0..1 (audio meter). */
 export const previewFrame = (config: Config, t: number, presses: PreviewPress[] = [], audio = 0, connected: string[] = [], external: OpenRgbDevice[] = []) =>

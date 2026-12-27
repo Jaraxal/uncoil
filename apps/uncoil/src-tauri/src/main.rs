@@ -38,6 +38,12 @@ fn desk(config: &Config, connected: &[String], external: &[OpenRgbDeviceStatus])
     Desk::new(defs().iter().chain(&external), &config.desk, |id| connected.iter().any(|c| c == id))
 }
 
+/// Names for saved Studio masks, including devices that are currently unplugged.
+#[tauri::command]
+fn get_device_names() -> std::collections::BTreeMap<String, String> {
+    defs().iter().map(|d| (d.id.clone(), d.name.clone())).collect()
+}
+
 /// A placed device plus its kind, so the preview can draw a mat differently from a mouse, and where it sits
 /// (`at`: its origin as `config.desk` places it), so dragging it on the desk can write its new place.
 #[derive(Serialize)]
@@ -277,6 +283,7 @@ fn main() {
             get_config,
             save_config,
             get_desk,
+            get_device_names,
             preview_frame,
             get_status,
             daemon,
@@ -311,6 +318,12 @@ mod tests {
         }
         let mock = std::fs::read_to_string(&path).unwrap_or_default().replace("\r\n", "\n");
         assert!(mock == real, "{} is stale; rerun with UNCOIL_UPDATE_MOCK=1", path.display());
+    }
+
+    #[test]
+    fn device_names_include_unplugged_definitions() {
+        assert!(get_desk(Config::default(), None, None).is_empty());
+        assert_eq!(get_device_names()["razer-basilisk-v3-pro"], "Razer Basilisk V3 Pro");
     }
 
     #[test]

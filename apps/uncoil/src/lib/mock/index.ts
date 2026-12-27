@@ -137,6 +137,8 @@ export async function mockInvoke<T>(cmd: string, args: Record<string, unknown> =
 		case 'save_config':
 			stored = structuredClone(config!);
 			return undefined as T;
+		case 'get_device_names':
+			return Object.fromEntries(desk.map((d) => [d.id, d.name])) as T;
 		case 'get_desk':
 			return mockDesk(config, args.connected as string[] | undefined, args.external as OpenRgbDevice[] | undefined) as T;
 		case 'preview_frame': {
