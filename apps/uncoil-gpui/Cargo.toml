@@ -14,10 +14,15 @@ path = "src/lib.rs"
 name = "uncoil-gpui"
 path = "src/main.rs"
 
+[[test]]
+name = "font_system"
+path = "tests/font_system.rs"
+harness = false
+
 [dependencies]
 uncoil-core = { path = "../../crates/uncoil-core" }
 gpui = "0.3.0"
-gpui_platform = { version = "0.3.0", features = ["runtime_shaders"] }
+gpui_platform = { version = "0.3.0", features = ["font-kit", "runtime_shaders"] }
 tray-icon = "0.29"
 async-channel = "2"
 serde = { version = "1", features = ["derive"] }

@@ -646,7 +646,7 @@ pub fn render_lighting_view(
         );
 
     // Target chips row
-    let mut targets_row = div().flex().flex_wrap().items_center().gap(px(6.0));
+    let mut targets_row = div().w_full().min_w(px(0.0)).flex().flex_wrap().items_center().gap(px(6.0));
     let a_desk = on_action.clone();
     let desk_on = state.target == LightingTarget::Desk;
     targets_row = targets_row.child(
@@ -669,6 +669,9 @@ pub fn render_lighting_view(
             quiet_button(("target-dev", idx), label, false, theme)
                 .h(px(30.0))
                 .px(px(12.0))
+                .max_w(px(240.0))
+                .min_w(px(0.0))
+                .overflow_hidden()
                 .when(is_on, |s| s.border_color(theme.select).bg(theme.surface_2))
                 .on_click(move |_, w, cx| {
                     a_dev(LightingAction::SetTarget(LightingTarget::Device(dev_id.clone())), w, cx)
@@ -865,18 +868,23 @@ pub fn render_lighting_view(
         .when(viewport_w < STACK_BREAKPOINT, |s| s.w_full())
         .when(viewport_w >= STACK_BREAKPOINT, |s| s.w(px(310.0)))
         .flex_shrink_0()
+        .overflow_hidden()
         .child(
-            div().flex().items_center().justify_between().gap(px(8.0)).child(section_title(target_title, theme)).when(
-                has_own,
-                |s| {
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .child(section_title(target_title, theme))
+                .when(has_own, |s| {
                     s.child(
                         quiet_button("zone-reset", "Use the desk's effect", false, theme)
                             .h(px(26.0))
                             .px(px(8.0))
                             .on_click(move |_, w, cx| a_drop(LightingAction::DropZone(drop_target.clone()), w, cx)),
                     )
-                },
-            ),
+                }),
         )
         .child(effect_settings_panel(&active_effect, theme, move |next, w, cx| {
             a_fx(LightingAction::UpdateEffect(next, Some("fx-param")), w, cx);

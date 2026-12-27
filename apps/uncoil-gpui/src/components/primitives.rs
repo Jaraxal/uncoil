@@ -67,6 +67,9 @@ pub fn primary_button(
         .tab_stop(!disabled)
         .h(px(34.0))
         .px(px(14.0))
+        .max_w_full()
+        .min_w(px(0.0))
+        .overflow_hidden()
         .flex()
         .items_center()
         .justify_center()
@@ -84,7 +87,7 @@ pub fn primary_button(
                 .active(|a| a.opacity(0.78))
                 .focus_visible(|f| f.border_2().border_color(select))
         })
-        .child(label)
+        .child(div().min_w(px(0.0)).truncate().child(label))
 }
 
 pub fn quiet_button(
@@ -109,6 +112,9 @@ pub fn quiet_button(
         .tab_stop(!disabled)
         .h(px(34.0))
         .px(px(14.0))
+        .max_w_full()
+        .min_w(px(0.0))
+        .overflow_hidden()
         .flex()
         .items_center()
         .justify_center()
@@ -126,7 +132,7 @@ pub fn quiet_button(
                 .active(move |a| a.bg(surf3).border_color(ink3))
                 .focus_visible(move |f| f.border_2().border_color(select))
         })
-        .child(label)
+        .child(div().min_w(px(0.0)).truncate().child(label))
 }
 
 pub fn section_card(theme: &SwatchTheme) -> Div {
@@ -142,7 +148,13 @@ pub fn section_card(theme: &SwatchTheme) -> Div {
 }
 
 pub fn section_title(label: impl Into<SharedString>, theme: &SwatchTheme) -> Div {
-    div().text_size(px(14.0)).font_weight(FontWeight::SEMIBOLD).text_color(theme.ink).child(label.into())
+    div()
+        .min_w(px(0.0))
+        .truncate()
+        .text_size(px(14.0))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(theme.ink)
+        .child(label.into())
 }
 
 pub fn page_title(label: impl Into<SharedString>, theme: &SwatchTheme) -> Stateful<Div> {
@@ -233,8 +245,10 @@ pub fn segmented_control<T: Copy + PartialEq + 'static>(
                 .focusable()
                 .tab_stop(is_on)
                 .flex_1()
+                .min_w(px(0.0))
                 .h(px(28.0))
                 .px(px(10.0))
+                .whitespace_nowrap()
                 .flex()
                 .items_center()
                 .justify_center()

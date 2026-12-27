@@ -1413,6 +1413,7 @@ impl Render for AppShell {
         // ---- Top Bar (52px) --------------------------------------------------------------------
         let spiral_col = theme.ink;
         let brand = div()
+            .flex_shrink_0()
             .flex()
             .items_center()
             .gap(px(8.0))
@@ -1445,6 +1446,7 @@ impl Render for AppShell {
             .items_center()
             .gap(px(3.0))
             .flex_1()
+            .min_w(px(0.0))
             .overflow_hidden();
 
         let desk_on = self.active_tab == ActiveTab::Desk;
@@ -1495,6 +1497,9 @@ impl Render for AppShell {
                     .tab_stop(is_on)
                     .h(px(34.0))
                     .px(px(12.0))
+                    .max_w(px(200.0))
+                    .min_w(px(0.0))
+                    .overflow_hidden()
                     .flex()
                     .items_center()
                     .gap(px(7.0))
@@ -1511,11 +1516,14 @@ impl Render for AppShell {
                         cx.listener(move |this, _, _, cx| this.select_tab(ActiveTab::Device(click_id.clone()), cx)),
                     )
                     .child(status_dot(online, false, &theme))
-                    .child(label.clone())
-                    .when(*is_exp, |s| s.child(div().text_size(px(10.5)).text_color(theme.ink_3).child("Exp")))
+                    .child(div().min_w(px(0.0)).truncate().child(label.clone()))
+                    .when(*is_exp, |s| {
+                        s.child(div().flex_shrink_0().text_size(px(10.5)).text_color(theme.ink_3).child("Exp"))
+                    })
                     .when_some(bat_txt, |s, b| {
                         s.child(
                             div()
+                                .flex_shrink_0()
                                 .px(px(5.0))
                                 .py(px(1.0))
                                 .rounded(px(4.0))
@@ -1553,6 +1561,7 @@ impl Render for AppShell {
             .child(tabs_row)
             .child(
                 quiet_button("engine-pill", engine_pill_label, false, &theme)
+                    .flex_shrink_0()
                     .h(px(30.0))
                     .px(px(10.0))
                     .child(status_dot(engine_running, self.status_known && !engine_running, &theme))
@@ -1564,6 +1573,7 @@ impl Render for AppShell {
             )
             .child(
                 quiet_button("settings-btn", "Settings", false, &theme)
+                    .flex_shrink_0()
                     .h(px(30.0))
                     .px(px(12.0))
                     .when(settings_on, |s| s.border_color(theme.select).bg(theme.surface_2))

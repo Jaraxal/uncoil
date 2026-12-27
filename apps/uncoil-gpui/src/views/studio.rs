@@ -654,7 +654,7 @@ pub fn render_studio_view(
         );
     }
 
-    let mut device_checks = div().flex().flex_wrap().gap(px(4.0));
+    let mut device_checks = div().w_full().min_w(px(0.0)).flex().flex_wrap().gap(px(4.0));
     if cur_mask_kind == MaskKind::Devices {
         for (idx, (_, dev)) in desk.devices.iter().enumerate() {
             let active = matches!(&selected.mask, Mask::Devices { ids } if ids.iter().any(|x| x == &dev.id));
@@ -664,6 +664,9 @@ pub fn render_studio_view(
                 quiet_button(("mask-dev", idx), short_name(&dev.name).to_string(), false, theme)
                     .h(px(26.0))
                     .px(px(8.0))
+                    .max_w_full()
+                    .min_w(px(0.0))
+                    .overflow_hidden()
                     .when(active, |s| s.border_color(theme.select).bg(theme.surface_2))
                     .on_click(move |_, w, cx| ad(StudioAction::ToggleDeviceInMask(id_clone.clone()), w, cx)),
             );
@@ -674,6 +677,7 @@ pub fn render_studio_view(
         .when(viewport_w < STACK_BREAKPOINT, |s| s.w_full())
         .when(viewport_w >= STACK_BREAKPOINT, |s| s.w(px(310.0)))
         .flex_shrink_0()
+        .overflow_hidden()
         .child(section_title(selected.name.clone(), theme))
         .child(toggle_switch(
             "studio-solo",

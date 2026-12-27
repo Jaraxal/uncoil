@@ -495,9 +495,10 @@ pub fn render_keys_view(
 
     // Details panel with searchable grouped action picker
     let mut panel = section_card(theme)
-        .w(if viewport_w < STACK_BREAKPOINT { gpui::relative(1.0) } else { gpui::relative(0.0) })
+        .when(viewport_w < STACK_BREAKPOINT, |s| s.w_full())
         .when(viewport_w >= STACK_BREAKPOINT, |s| s.w(px(320.0)))
-        .flex_shrink_0();
+        .flex_shrink_0()
+        .overflow_hidden();
 
     if let Some(m) = selected_mapping {
         let cur_spec = m.function.to_string();

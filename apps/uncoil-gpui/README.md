@@ -6,7 +6,9 @@ Phase 1 standalone GPUI desktop app prototype for evaluating a native UI shell a
 
 ## Stack
 
-- `gpui = "0.3.0"` and `gpui_platform = { version = "0.3.0", features = ["runtime_shaders"] }` (`runtime_shaders` compiles Metal shaders at runtime on macOS so builds succeed even without Xcode's optional Metal Toolchain component; it is a no-op on Windows).
+- `gpui = "0.3.0"` and `gpui_platform = { version = "0.3.0", features = ["font-kit", "runtime_shaders"] }`:
+  - `font-kit` is required on macOS because `gpui_platform 0.3.0`'s default features omit it, causing `gpui_platform_macos` to fall back to `gpui::NoopTextSystem` and render zero text glyphs.
+  - `runtime_shaders` compiles Metal shaders at runtime on macOS so builds succeed even without Xcode's optional Metal Toolchain component; it is a no-op on Windows.
 - `tray-icon = "0.29"` (re-exporting `muda` under `tray_icon::menu`), bridged to GPUI's foreground executor via `async-channel = "2"`.
 - `single-instance = "0.3"`, `auto-launch = "0.6"`, `open = "5"`, `serde`, `serde_json`, `anyhow`.
 - Lightweight Swatch Book controls built directly on `gpui 0.3.0` (no `gpui-tray` or `gpui-component`).
@@ -26,8 +28,8 @@ Phase 1 standalone GPUI desktop app prototype for evaluating a native UI shell a
 cargo fmt --manifest-path apps/uncoil-gpui/Cargo.toml --check
 cargo clippy --manifest-path apps/uncoil-gpui/Cargo.toml --all-targets -- -D warnings
 
-# Unit tests + headless #[gpui::test] UI tests
-cargo test --manifest-path apps/uncoil-gpui/Cargo.toml --lib --bins --test gpui_ui
+# Unit tests + headless #[gpui::test] UI tests + real font-system regression test
+cargo test --manifest-path apps/uncoil-gpui/Cargo.toml --lib --bins --test gpui_ui --test font_system
 
 # End-to-end integration test against uncoild --fake (no real hardware touched)
 cargo build -p uncoild --features fake
@@ -65,9 +67,9 @@ Measured once on this developer machine against `uncoild --fake` (not cross-plat
 
 | Measurement | Value |
 | --- | --- |
-| Release binary size (`apps/uncoil-gpui/target/release/uncoil-gpui`) | `7,469,200` bytes (`7.1 MiB`) |
-| Resident memory (RSS), normal window mode (~2.5 s after launch) | `94,656 KB` (~`92.4 MiB`) |
-| Resident memory (RSS), `--tray` zero-window mode (~2.0 s after launch) | `64,912 KB` (~`63.4 MiB`) |
+| Release binary size (`apps/uncoil-gpui/target/release/uncoil-gpui`) | `7,543,520` bytes (`7.2 MiB`) |
+| Resident memory (RSS), normal window mode (~2.5 s after launch) | `97,808 KB` (~`95.5 MiB`) |
+| Resident memory (RSS), `--tray` zero-window mode (~2.0 s after launch) | `64,688 KB` (~`63.2 MiB`) |
 
 ## Manual Go/No-Go Checklist
 
@@ -84,6 +86,6 @@ Audited `cargo metadata --manifest-path apps/uncoil-gpui/Cargo.toml --format-ver
 
 | Scope | External normal deps | Missing SPDX | Non-accepted SPDX | Notes |
 | --- | --- | --- | --- | --- |
-| `aarch64-apple-darwin` | `392` | `0` | `0` | Clean |
+| `aarch64-apple-darwin` | `392` | `0` | `0` | Clean (including `zed-font-kit 0.3.0`, `core-text 21.0.0`, `pathfinder_geometry 0.5.1`, `pathfinder_simd 0.5.7`, `objc2-core-text 0.3.2`, `float-ord 0.3.2`, `lazy_static 1.5.1` — all MIT/Apache-2.0/Zlib) |
 | `x86_64-pc-windows-msvc` | `374` | `0` | `0` | Clean |
 | All targets (unfiltered graph) | `651` | `0` | `1` | `libfuzzer-sys 0.4.13` (`(MIT OR Apache-2.0) AND NCSA`) via `gpui -> image -> ravif -> rav1e`, gated behind `cfg(fuzzing)` (not active on macOS or Windows builds) |
