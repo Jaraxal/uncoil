@@ -672,3 +672,103 @@ fn tab_shortcuts_match_visual_tab_order(cx: &mut TestAppContext) {
         });
     });
 }
+
+#[gpui::test]
+fn studio_renders_multi_color_breathing_static_and_dual_gel_audio_meter(cx: &mut TestAppContext) {
+    use uncoil_core::color::Rgb;
+    use uncoil_core::effect::{MeterBackground, MeterOrigin, MeterPalette, StudioLayer};
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (ent, vcx) = temp_shell(&dir, cx);
+    vcx.simulate_accessibility_activation();
+
+    // 1. AddLayerKind (painted & effect) + undo support
+    vcx.update(|_, cx| {
+        ent.update(cx, |s, cx| {
+            s.active_tab = ActiveTab::Desk;
+            s.active_page = RailPage::Studio;
+            s.store.config.effect = Effect::Studio {
+                layers: vec![
+                    StudioLayer {
+                        name: "Breath".into(),
+                        enabled: true,
+                        opacity: 1.0,
+                        effect: Effect::Breathing {
+                            colors: vec![Rgb(224, 163, 62), Rgb(77, 127, 184), Rgb(224, 85, 154)],
+                            period_s: 6.0,
+                        },
+                        mask: Mask::All,
+                    },
+                    StudioLayer {
+                        name: "Wash".into(),
+                        enabled: true,
+                        opacity: 0.8,
+                        effect: Effect::Static { color: Rgb(38, 198, 218) },
+                        mask: Mask::All,
+                    },
+                    StudioLayer {
+                        name: "Meter".into(),
+                        enabled: true,
+                        opacity: 1.0,
+                        effect: Effect::AudioMeter {
+                            sensitivity: 1.0,
+                            origin: MeterOrigin::Left,
+                            palette: MeterPalette::Single,
+                            color: Some(Rgb(224, 163, 62)),
+                            background: MeterBackground::Color,
+                            background_color: Some(Rgb(38, 198, 218)),
+                        },
+                        mask: Mask::All,
+                    },
+                ],
+            };
+            s.studio.selected = 2; // Render AudioMeter with TWO simultaneous gel_pickers
+            s.studio.adding = true; // Render Add-layer mini swatch grid
+            cx.notify();
+        });
+    });
+    vcx.run_until_parked();
+
+    // Select Breathing layer (multi-color palette editing preserves other slots)
+    vcx.update(|_, cx| {
+        ent.update(cx, |s, cx| {
+            s.studio.selected = 0;
+            s.handle_studio_action(StudioAction::SelectColorSlot(1), cx);
+            assert_eq!(s.studio.selected_color_slot, 1);
+            s.handle_studio_action(
+                StudioAction::UpdateLayerEffect(Effect::Breathing {
+                    colors: vec![Rgb(224, 163, 62), Rgb(10, 200, 90), Rgb(224, 85, 154)],
+                    period_s: 6.0,
+                }),
+                cx,
+            );
+            let colors = match &s.store.config.effect {
+                Effect::Studio { layers } => match &layers[0].effect {
+                    Effect::Breathing { colors, .. } => colors.clone(),
+                    _ => Vec::new(),
+                },
+                _ => Vec::new(),
+            };
+            assert_eq!(colors, vec![Rgb(224, 163, 62), Rgb(10, 200, 90), Rgb(224, 85, 154)]);
+
+            // AddLayerKind adds painted and effect layers with undo support
+            s.handle_studio_action(StudioAction::AddLayerKind("static", true), cx);
+            assert_eq!(s.studio.selected_color_slot, 0);
+            assert!(!s.studio.adding);
+            s.handle_studio_action(StudioAction::AddLayerKind("audio_meter", false), cx);
+            let len_after = match &s.store.config.effect {
+                Effect::Studio { layers } => layers.len(),
+                _ => 0,
+            };
+            assert_eq!(len_after, 5);
+            s.handle_studio_action(StudioAction::Undo, cx);
+            let len_undone = match &s.store.config.effect {
+                Effect::Studio { layers } => layers.len(),
+                _ => 0,
+            };
+            assert_eq!(len_undone, 4);
+            cx.notify();
+        });
+    });
+    vcx.run_until_parked();
+}

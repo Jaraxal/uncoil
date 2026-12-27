@@ -124,7 +124,8 @@ impl Default for DeskCache {
 
 impl DeskCache {
     pub fn new() -> Self {
-        Self { key: None, desk: None, defs: device::builtin() }
+        let defs = if cfg!(test) { device::builtin() } else { device::load_installed().0 };
+        Self { key: None, desk: None, defs }
     }
 
     pub fn get(
@@ -167,6 +168,7 @@ pub struct DeskViewport {
     pub tool: SelectionTool,
     pub presses: Vec<Press>,
     pub audio_level: f32,
+    pub audio_manual: bool,
     pub sim_t: f32,
     pub drag_pan: Option<(f32, f32, f32, f32)>,
     pub drag_marquee: Option<(f32, f32, f32, f32)>,
@@ -189,6 +191,7 @@ impl Default for DeskViewport {
             tool: SelectionTool::Brush,
             presses: Vec::new(),
             audio_level: 0.55,
+            audio_manual: false,
             sim_t: STILL_TIME_S,
             drag_pan: None,
             drag_marquee: None,
@@ -358,6 +361,11 @@ pub struct DeskFrameSnapshot {
     pub drag_marquee: Option<(f32, f32, f32, f32)>,
 }
 
+/// Synthetic audio peak level matching `preview.svelte.ts:60` for live AudioMeter previews.
+pub fn audio_at(t: f32) -> f32 {
+    (0.45 + 0.3 * (t * 2.1).sin() + 0.2 * (t * 7.3 + 1.0).sin() + 0.1 * (t * 13.7).sin()).clamp(0.0, 1.0)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn build_desk_snapshot(
     desk: &Desk,
@@ -372,7 +380,9 @@ pub fn build_desk_snapshot(
 ) -> DeskFrameSnapshot {
     let t = if viewport.paused || reduced_motion { STILL_TIME_S } else { viewport.sim_t };
     let effect = effect_override.unwrap_or(&config.effect);
-    let inputs = desk.inputs(&viewport.presses, viewport.audio_level);
+    let audio =
+        if !viewport.paused && !reduced_motion && !viewport.audio_manual { audio_at(t) } else { viewport.audio_level };
+    let inputs = desk.inputs(&viewport.presses, audio);
     let frame = effect.at_with(t, config.saturation, config.brightness, &inputs);
     let colors: Vec<Vec<Rgb>> = desk
         .devices
@@ -402,7 +412,12 @@ pub fn build_desk_snapshot(
     }
 }
 
-pub fn paint_desk(bounds: gpui::Bounds<gpui::Pixels>, snap: &DeskFrameSnapshot, window: &mut gpui::Window) {
+pub fn paint_desk(
+    bounds: gpui::Bounds<gpui::Pixels>,
+    snap: &DeskFrameSnapshot,
+    canvas_bg: gpui::Hsla,
+    window: &mut gpui::Window,
+) {
     use gpui::{fill, point, px, quad, rgba, size};
     let finish = DeviceFinish::constant();
     let cw = f32::from(bounds.size.width);
@@ -414,8 +429,8 @@ pub fn paint_desk(bounds: gpui::Bounds<gpui::Pixels>, snap: &DeskFrameSnapshot, 
     let origin_x = f32::from(bounds.origin.x);
     let origin_y = f32::from(bounds.origin.y);
 
-    // Clip to preview canvas bounds
-    window.paint_quad(fill(bounds, rgba(0x161514FF)).corner_radii(px(8.0)));
+    // Paint page ground directly behind devices (matching DeskPreview.svelte).
+    window.paint_quad(fill(bounds, canvas_bg).corner_radii(px(8.0)));
 
     let base_scale = ((cw / snap.bounds.w).min(ch / snap.bounds.h) * 0.94).max(1.0);
     let base_ox = (cw - snap.bounds.w * base_scale) * 0.5;
@@ -698,11 +713,11 @@ pub fn paint_desk(bounds: gpui::Bounds<gpui::Pixels>, snap: &DeskFrameSnapshot, 
                         window.paint_path(sp, logo_col);
                     }
                 } else {
-                    paint_generic_device(dox, doy, scale, dev, &finish, alpha, color_of, window);
+                    paint_generic_device(dox, doy, scale, *kind, dev, &finish, alpha, color_of, window);
                 }
             }
             _ => {
-                paint_generic_device(dox, doy, scale, dev, &finish, alpha, color_of, window);
+                paint_generic_device(dox, doy, scale, *kind, dev, &finish, alpha, color_of, window);
             }
         }
 
@@ -790,7 +805,7 @@ pub fn paint_desk(bounds: gpui::Bounds<gpui::Pixels>, snap: &DeskFrameSnapshot, 
         ));
     }
 
-    // Marquee selection box
+    // Marquee selection box (two-tone border stays legible on both light and dark grounds)
     if let Some((mx0, my0, mx1, my1)) = snap.drag_marquee {
         let rx0 = ox + mx0.min(mx1) * scale;
         let ry0 = oy + my0.min(my1) * scale;
@@ -799,11 +814,21 @@ pub fn paint_desk(bounds: gpui::Bounds<gpui::Pixels>, snap: &DeskFrameSnapshot, 
         window.paint_quad(quad(
             gpui::Bounds { origin: point(px(rx0), px(ry0)), size: size(px(rw), px(rh)) },
             px(2.0),
-            rgba(0xEEEAE426),
+            rgba(0x88847D22),
             px(1.5),
             finish.desk_select_outer,
             border_color_kind(),
         ));
+        if rw > 4.0 && rh > 4.0 {
+            window.paint_quad(quad(
+                gpui::Bounds { origin: point(px(rx0 + 1.5), px(ry0 + 1.5)), size: size(px(rw - 3.0), px(rh - 3.0)) },
+                px(1.5),
+                rgba(0x00000000),
+                px(1.0),
+                finish.desk_select_inner,
+                border_color_kind(),
+            ));
+        }
     }
 }
 
@@ -816,6 +841,7 @@ fn paint_generic_device(
     dox: f32,
     doy: f32,
     scale: f32,
+    kind: Kind,
     dev: &PlacedDevice,
     finish: &DeviceFinish,
     alpha: f32,
@@ -823,11 +849,12 @@ fn paint_generic_device(
     window: &mut gpui::Window,
 ) {
     use gpui::{fill, point, px, quad, size};
-    let rect = gpui::Bounds {
-        origin: point(px(dox + dev.x * scale), px(doy + dev.y * scale)),
-        size: size(px((dev.w * scale).max(6.0)), px((dev.h * scale).max(6.0))),
-    };
-    window.paint_quad(quad(rect, px(6.0), finish.case.opacity(alpha), px(1.0), finish.case_edge, border_color_kind()));
+    let rw = (dev.w * scale).max(6.0);
+    let rh = (dev.h * scale).max(6.0);
+    let rect =
+        gpui::Bounds { origin: point(px(dox + dev.x * scale), px(doy + dev.y * scale)), size: size(px(rw), px(rh)) };
+    let radius = if kind == Kind::Mouse { px((rw * 0.44).min(rh * 0.28).max(8.0)) } else { px(6.0) };
+    window.paint_quad(quad(rect, radius, finish.case.opacity(alpha), px(1.0), finish.case_edge, border_color_kind()));
     let dot = (0.36 * scale).max(5.0);
     for (si, s) in dev.shapes.iter().enumerate() {
         window.paint_quad(
@@ -925,5 +952,14 @@ mod tests {
         assert_eq!(crate::art::catalog::lights_of_mask(&added).len(), 3);
         let sub = apply_marquee_lights(&added, &[("kb".into(), "W".into())], MarqueeMode::Subtract);
         assert_eq!(crate::art::catalog::lights_of_mask(&sub).len(), 2);
+    }
+
+    #[test]
+    fn audio_at_stays_in_unit_range_and_oscillates() {
+        let vals: Vec<f32> = (0..100).map(|i| audio_at(i as f32 * 0.1)).collect();
+        assert!(vals.iter().all(|&v| (0.0..=1.0).contains(&v)));
+        let min = vals.iter().copied().fold(f32::INFINITY, f32::min);
+        let max = vals.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        assert!(max - min > 0.3, "expected live audio oscillation, got {min}..{max}");
     }
 }
