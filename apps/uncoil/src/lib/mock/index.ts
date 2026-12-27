@@ -6,7 +6,19 @@
 // The colour maths is the shared port in ../effect.ts (uncoil_core::{color::rainbow, effect}), studio masks,
 // simulated key presses and audio level included.
 import desk from './desk.json';
-import type { AppSettings, Config, Conflict, DeskDevice, EngineLog, OpenRgbDevice, OpenRgbStatus, PreviewPress, Shape, Status } from '../types';
+import type {
+	AppSettings,
+	Config,
+	Conflict,
+	DeskDevice,
+	EngineLog,
+	ExportedFile,
+	OpenRgbDevice,
+	OpenRgbStatus,
+	PreviewPress,
+	Shape,
+	Status
+} from '../types';
 import { deskInputs, frameWith, hex } from '../effect';
 import { defaultConfig } from './config';
 import { PROGRAMS } from './programs';
@@ -198,6 +210,24 @@ export async function mockInvoke<T>(cmd: string, args: Record<string, unknown> =
 			mockStartedUnix = Math.floor(Date.now() / 1000);
 			return undefined as T;
 		}
+		case 'export_scenes_file': {
+			const filename = String(args.filename ?? 'uncoil-scenes.json');
+			const contents = String(args.contents ?? '');
+			if (typeof document !== 'undefined') {
+				const blob = new Blob([contents], { type: 'application/json' });
+				const url = URL.createObjectURL(blob);
+				const a = document.createElement('a');
+				a.href = url;
+				a.download = filename;
+				document.body.appendChild(a);
+				a.click();
+				a.remove();
+				setTimeout(() => URL.revokeObjectURL(url), 1000);
+			}
+			return { filename, can_reveal: false } satisfies ExportedFile as T;
+		}
+		case 'reveal_last_export':
+			return undefined as T;
 		case 'daemon': {
 			const { mockDaemon } = await import('./daemon');
 			return (await mockDaemon(args.cmd as string, args.device as string | null, (args.args as Record<string, unknown>) ?? {})) as T;

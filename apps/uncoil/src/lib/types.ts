@@ -486,3 +486,9 @@ export interface EngineLog {
 	lines: string[];
 	truncated: boolean;
 }
+
+/** Result of writing a scene export JSON file natively via Tauri. */
+export interface ExportedFile {
+	filename: string;
+	can_reveal: boolean;
+}

@@ -55,7 +55,7 @@
 		type Light
 	} from '#lib/masks.ts';
 	import { createPreview } from '#lib/preview.svelte.ts';
-	import { daemon } from '#lib/api.ts';
+	import { daemon, exportScenesFile, revealLastExport } from '#lib/api.ts';
 	import { pipe, loadDevices, errorText, shortName } from '#lib/daemon.svelte.ts';
 	import { joinWords } from '#lib/checks.ts';
 	import {
@@ -597,7 +597,8 @@
 	let importFileEl = $state<HTMLInputElement | null>(null);
 
 	let lastDeletedScene = $state<{ scene: LightingScene; index: number } | null>(null);
-	let sceneNotice = $state<{ warn: boolean; text: string; canUndoDelete?: boolean } | null>(null);
+	let sceneNotice = $state<{ warn: boolean; text: string; canUndoDelete?: boolean; canRevealExport?: boolean } | null>(null);
+	let exporting = $state(false);
 
 	const sceneSwatch = (scene: LightingScene): string | null =>
 		scene.effect.kind === 'studio' ? null : swatchFor(scene.effect);
@@ -769,19 +770,8 @@
 		sceneNotice = null;
 	}
 
-	function triggerDownload(filename: string, contents: string) {
-		const blob = new Blob([contents], { type: 'application/json' });
-		const url = URL.createObjectURL(blob);
-		const a = document.createElement('a');
-		a.href = url;
-		a.download = filename;
-		document.body.appendChild(a);
-		a.click();
-		a.remove();
-		URL.revokeObjectURL(url);
-	}
-
-	function downloadValidatedScenes(filename: string, list: LightingScene[], multi: boolean) {
+	async function downloadValidatedScenes(filename: string, list: LightingScene[], multi: boolean) {
+		if (exporting) return;
 		const json = exportScenesJson(list);
 		if (new TextEncoder().encode(json).length > MAX_IMPORT_BYTES) {
 			sceneNotice = {
@@ -801,7 +791,33 @@
 			};
 			return;
 		}
-		triggerDownload(filename, json);
+		exporting = true;
+		try {
+			const res = await exportScenesFile(filename, json);
+			sceneNotice = {
+				warn: false,
+				text: res.can_reveal ? `Saved ${res.filename} to Downloads` : `Exported ${res.filename}`,
+				canRevealExport: res.can_reveal
+			};
+		} catch (e) {
+			sceneNotice = {
+				warn: true,
+				text: `Couldn’t export scenes: ${e instanceof Error ? e.message : String(e)}`
+			};
+		} finally {
+			exporting = false;
+		}
+	}
+
+	async function handleRevealExport() {
+		try {
+			await revealLastExport();
+		} catch (e) {
+			sceneNotice = {
+				warn: true,
+				text: e instanceof Error ? e.message : String(e)
+			};
+		}
 	}
 
 	function exportScene(scene: LightingScene) {
@@ -812,12 +828,12 @@
 				.replace(/[^a-z0-9]+/g, '-')
 				.replace(/^-+|-+$/g, '')
 				.slice(0, 48) || 'scene';
-		downloadValidatedScenes(`${slug}.json`, [scene], false);
+		void downloadValidatedScenes(`${slug}.json`, [scene], false);
 	}
 
 	function exportAllScenes() {
 		if (!scenes.length) return;
-		downloadValidatedScenes('uncoil-scenes.json', scenes, true);
+		void downloadValidatedScenes('uncoil-scenes.json', scenes, true);
 	}
 
 	function openImportForm() {
@@ -1083,7 +1099,7 @@
 					<Upload size={13} />Import
 				</button>
 				{#if scenes.length > 0}
-					<button type="button" class="btn-quiet scene-action-btn" onclick={exportAllScenes}>
+					<button type="button" class="btn-quiet scene-action-btn" disabled={exporting} onclick={exportAllScenes}>
 						<Download size={13} />Export
 					</button>
 				{/if}
@@ -1168,7 +1184,7 @@
 											<Pin size={13} />Pin to {pinLabel}
 										{/if}
 									</button>
-									<button type="button" role="menuitem" class="scene-menu-item" onclick={() => exportScene(scene)}>
+									<button type="button" role="menuitem" class="scene-menu-item" disabled={exporting} onclick={() => exportScene(scene)}>
 										<Download size={13} />Export JSON
 									</button>
 									<div class="scene-menu-sep" role="separator"></div>
@@ -1264,6 +1280,9 @@
 					{sceneNotice.text}
 					{#if sceneNotice.canUndoDelete && lastDeletedScene}
 						· <button type="button" class="inline-link" onclick={undoDeleteScene}>Undo</button>
+					{/if}
+					{#if sceneNotice.canRevealExport}
+						· <button type="button" class="inline-link" onclick={handleRevealExport}>{isMac ? 'Show in Finder' : 'Show in Explorer'}</button>
 					{/if}
 				</span>
 				<button type="button" class="banner-close" aria-label="Dismiss notice" onclick={() => (sceneNotice = null)}>
