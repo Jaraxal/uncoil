@@ -1,11 +1,9 @@
 name: ci
 
-# Moved to Fleet (.fleet/pipeline.toml) on 2026-12-21. To roll back, restore these triggers:
-# on:
-#   push:
-#     branches: [main]
-#   pull_request:
 on:
+  push:
+    branches: [main]
+  pull_request:
   workflow_dispatch:
 
 permissions:
