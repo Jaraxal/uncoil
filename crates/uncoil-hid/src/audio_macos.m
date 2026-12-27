@@ -9,6 +9,7 @@
 #import <Foundation/Foundation.h>
 #include <math.h>
 #include <stdatomic.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -19,7 +20,24 @@ typedef struct UncoilAudioTap {
     AudioDeviceIOProcID io_proc_id;
     AudioStreamBasicDescription format;
     _Atomic uint32_t peak_bits;
+    _Atomic bool dead;
+    bool listener_installed;
 } UncoilAudioTap;
+
+static OSStatus service_restarted_listener(
+    AudioObjectID in_object_id,
+    UInt32 in_number_addresses,
+    const AudioObjectPropertyAddress *in_addresses,
+    void *in_client_data) {
+    (void)in_object_id;
+    (void)in_number_addresses;
+    (void)in_addresses;
+    UncoilAudioTap *ctx = (UncoilAudioTap *)in_client_data;
+    if (ctx) {
+        atomic_store_explicit(&ctx->dead, true, memory_order_relaxed);
+    }
+    return noErr;
+}
 
 static OSStatus tap_io_proc(
     AudioObjectID in_device,
@@ -107,6 +125,15 @@ static OSStatus tap_io_proc(
 void uncoil_audio_tap_close(UncoilAudioTap *ctx) {
     if (!ctx) {
         return;
+    }
+    if (ctx->listener_installed) {
+        AudioObjectPropertyAddress restarted_addr = {
+            kAudioHardwarePropertyServiceRestarted,
+            kAudioObjectPropertyScopeGlobal,
+            kAudioObjectPropertyElementMain,
+        };
+        AudioObjectRemovePropertyListener(kAudioObjectSystemObject, &restarted_addr, service_restarted_listener, ctx);
+        ctx->listener_installed = false;
     }
     if (ctx->io_proc_id != NULL && ctx->agg_id != kAudioObjectUnknown) {
         AudioDeviceStop(ctx->agg_id, ctx->io_proc_id);
@@ -205,6 +232,16 @@ UncoilAudioTap *uncoil_audio_tap_open(void) {
             ctx->agg_id = agg_id;
             ctx->format = fmt;
             atomic_init(&ctx->peak_bits, 0);
+            atomic_init(&ctx->dead, false);
+
+            AudioObjectPropertyAddress restarted_addr = {
+                kAudioHardwarePropertyServiceRestarted,
+                kAudioObjectPropertyScopeGlobal,
+                kAudioObjectPropertyElementMain,
+            };
+            st = AudioObjectAddPropertyListener(
+                kAudioObjectSystemObject, &restarted_addr, service_restarted_listener, ctx);
+            ctx->listener_installed = (st == noErr);
 
             st = AudioDeviceCreateIOProcID(agg_id, tap_io_proc, ctx, &ctx->io_proc_id);
             if (st != noErr || !ctx->io_proc_id) {
@@ -224,15 +261,19 @@ UncoilAudioTap *uncoil_audio_tap_open(void) {
     return NULL;
 }
 
-float uncoil_audio_tap_take_peak(UncoilAudioTap *ctx) {
-    if (!ctx) {
-        return 0.0f;
+bool uncoil_audio_tap_take_peak(UncoilAudioTap *ctx, float *out_peak) {
+    if (!ctx || !out_peak || atomic_load_explicit(&ctx->dead, memory_order_relaxed)) {
+        return false;
     }
     uint32_t bits = atomic_exchange_explicit(&ctx->peak_bits, 0, memory_order_relaxed);
     float v = 0.0f;
     memcpy(&v, &bits, sizeof(v));
     if (!isfinite(v) || v < 0.0f) {
-        return 0.0f;
+        *out_peak = 0.0f;
+    } else if (v > 1.0f) {
+        *out_peak = 1.0f;
+    } else {
+        *out_peak = v;
     }
-    return v > 1.0f ? 1.0f : v;
+    return true;
 }

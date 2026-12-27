@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 use uncoil_core::config::UnknownDevice;
-use uncoil_core::device::{DeviceDef, UsbEndpoint};
+use uncoil_core::device::{DeviceDef, Quirks, UsbEndpoint};
 use uncoil_core::proto::{self, DeviceMode, QueryOnceError, Reply, Report, Status, Transport, WIRE_LEN};
 
 use crate::guard;
@@ -51,11 +51,76 @@ fn interface_key(path: &CStr) -> String {
     format!("{ids}#{instance}")
 }
 
+/// Annotate macOS `IOUSBHostFamily` error codes that `mach_error_string()` reports as `"unknown error code"`.
+pub fn annotate_hid_message(msg: &str) -> String {
+    let lower = msg.to_ascii_lowercase();
+    let replacement = if lower.contains("0xe0005000") {
+        Some("(iokit/usbhost) pipe stalled (kUSBHostReturnPipeStalled)")
+    } else if lower.contains("0xe0005001") {
+        Some("(iokit/usbhost) no power (kUSBHostReturnNoPower)")
+    } else if lower.contains("0xe0005002") {
+        Some("(iokit/usbhost) redundant (kUSBHostReturnRedundant)")
+    } else {
+        None
+    };
+    if let (Some(label), Some(idx)) = (replacement, lower.find("unknown error code")) {
+        let mut out = String::with_capacity(msg.len() + label.len());
+        out.push_str(&msg[..idx]);
+        out.push_str(label);
+        out.push_str(&msg[idx + "unknown error code".len()..]);
+        return out;
+    }
+    msg.to_string()
+}
+
+fn hid_err(e: hidapi::HidError) -> anyhow::Error {
+    anyhow!(annotate_hid_message(&e.to_string()))
+}
+
+/// Whether `e` looks like a transient USB control-transfer timeout or pipe stall (rather than a device removal).
+pub fn is_transient_io_error(e: &anyhow::Error) -> bool {
+    let s = format!("{e:#}").to_ascii_lowercase();
+    if [
+        "0xe00002ed",
+        "device not responding",
+        "0xe00002c0",
+        "no such device",
+        "device is disconnected",
+        "not connected",
+    ]
+    .iter()
+    .any(|p| s.contains(p))
+    {
+        return false;
+    }
+    [
+        "0xe00002d6",
+        "i/o timeout",
+        "0xe0005000",
+        "kusbhostreturnpipestalled",
+        "pipe stalled",
+        "0xe000404f",
+        "pipe has stalled",
+        "0xe0004051",
+        "transaction timed out",
+        "semaphore timeout",
+    ]
+    .iter()
+    .any(|p| s.contains(p))
+}
+
+fn min_frame_interval_for(ep: &UsbEndpoint, quirks: &Quirks) -> Duration {
+    match ep.reply_wait_us {
+        Some(us) if !quirks.ack_every_report => Duration::from_micros(us as u64),
+        _ => Duration::ZERO,
+    }
+}
+
 /// Find every known device endpoint currently attached, skipping paths already open. A device matches on
 /// its interface plus any accepted (usage page, usage); when several collections of one interface match,
 /// only the best-ranked one is used, and none when one of them is already open.
-pub fn discover(api: &mut HidApi, defs: &[Arc<DeviceDef>], skip: &HashSet<CString>) -> Vec<Candidate> {
-    let _ = api.refresh_devices();
+pub fn discover(api: &mut HidApi, defs: &[Arc<DeviceDef>], skip: &HashSet<CString>) -> Result<Vec<Candidate>> {
+    api.refresh_devices().context("refresh HID device list")?;
     // (device id, interface key) -> (rank, candidate)
     let mut best: BTreeMap<String, (usize, Candidate)> = BTreeMap::new();
     let mut busy: HashSet<String> = HashSet::new();
@@ -77,11 +142,12 @@ pub fn discover(api: &mut HidApi, defs: &[Arc<DeviceDef>], skip: &HashSet<CStrin
             }
         }
     }
-    best.into_iter().filter(|(k, _)| !busy.contains(k)).map(|(_, (_, c))| c).collect()
+    Ok(best.into_iter().filter(|(k, _)| !busy.contains(k)).map(|(_, (_, c))| c).collect())
 }
 
-/// Razer devices (vendor 0x1532) on the bus that no definition knows, with their interface numbers. Call
-/// after [`discover`] (which refreshes the device list).
+/// Razer devices (vendor 0x1532) on the bus that no definition knows (and that are not in
+/// [`uncoil_core::device::IGNORED_PIDS`]), with their interface numbers. Call after [`discover`] (which
+/// refreshes the device list).
 pub fn unknown_devices(api: &HidApi, defs: &[Arc<DeviceDef>]) -> Vec<UnknownDevice> {
     let mut found: BTreeMap<u16, BTreeSet<u8>> = BTreeMap::new();
     for info in api.device_list() {
@@ -89,6 +155,9 @@ pub fn unknown_devices(api: &HidApi, defs: &[Arc<DeviceDef>]) -> Vec<UnknownDevi
             continue;
         }
         let pid = info.product_id();
+        if uncoil_core::device::is_ignored_pid(pid) {
+            continue;
+        }
         if defs.iter().any(|d| d.vendor_id == RAZER_VID && d.endpoint_for(pid).is_some()) {
             continue;
         }
@@ -100,17 +169,45 @@ pub fn unknown_devices(api: &HidApi, defs: &[Arc<DeviceDef>]) -> Vec<UnknownDevi
     found.into_iter().map(|(product_id, i)| UnknownDevice { product_id, interfaces: i.into_iter().collect() }).collect()
 }
 
+/// Sanitized USB product string for an unknown Razer device, if the OS reports one.
+pub fn unknown_product_name(api: &HidApi, pid: u16) -> Option<String> {
+    for info in api.device_list() {
+        if info.vendor_id() != RAZER_VID || info.product_id() != pid {
+            continue;
+        }
+        let Some(raw) = info.product_string() else { continue };
+        let cleaned: String = raw.chars().filter(|c| !c.is_control()).take(64).collect();
+        let trimmed = cleaned.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_string());
+        }
+    }
+    None
+}
+
 impl LiveDevice {
+    /// Open a HID handle without running [`LiveDevice::prepare`] yet, so callers can move the device onto a
+    /// worker thread before issuing feature reports that might block on a USB timeout.
+    pub fn open_handle(api: &HidApi, c: Candidate) -> Result<LiveDevice> {
+        let dev = api.open_path(&c.path).map_err(hid_err).with_context(|| format!("open {}", c.def.name))?;
+        Ok(LiveDevice { def: c.def, endpoint: c.endpoint, path: c.path, dev, busy_retries: 0, errors: 0 })
+    }
+
     /// Open and prepare (see [`LiveDevice::prepare`]).
     /// Returns Ok(None) when the endpoint exists but nothing answers (e.g. a dongle whose mouse is
     /// on its cable).
     pub fn open(api: &HidApi, c: Candidate) -> Result<Option<LiveDevice>> {
-        let dev = api.open_path(&c.path).with_context(|| format!("open {}", c.def.name))?;
-        let mut d = LiveDevice { def: c.def, endpoint: c.endpoint, path: c.path, dev, busy_retries: 0, errors: 0 };
+        let mut d = LiveDevice::open_handle(api, c)?;
         Ok(match d.prepare()? {
             Status::Ok => Some(d),
             _ => None,
         })
+    }
+
+    /// Minimum interval between consecutive unacknowledged frames (derived from `reply_wait_us` on wireless
+    /// receivers so host animations do not outrun dongle turnaround).
+    pub fn min_frame_interval(&self) -> Duration {
+        min_frame_interval_for(&self.endpoint, &self.def.quirks)
     }
 
     /// Devices that stream frames: normal (firmware) mode, then the custom-frame effect once. Safe to
@@ -128,10 +225,10 @@ impl LiveDevice {
             return Ok(reply.status);
         }
         let st = self.ask(&proto::set_device_mode(tid, DeviceMode::Normal))?;
-        if st == Status::Ok {
-            self.ask(&proto::effect_custom_frame(tid))?;
+        if st != Status::Ok {
+            return Ok(st);
         }
-        Ok(st)
+        self.ask(&proto::effect_custom_frame(tid))
     }
 
     /// The endpoint's default transaction id. Every report goes out with the id its command group needs
@@ -152,11 +249,30 @@ impl LiveDevice {
     }
 
     fn ask_unlocked(&mut self, r: &Report) -> Result<Status> {
-        self.dev.send_feature_report(&self.endpoint.wire(r))?;
-        sleep(self.reply_wait(Duration::from_millis(2)));
+        self.dev.send_feature_report(&self.endpoint.wire(r)).map_err(hid_err)?;
         let mut buf = [0u8; WIRE_LEN];
-        buf[0] = self.endpoint.report_id;
-        self.dev.get_feature_report(&mut buf)?;
+        for read in 0..3u64 {
+            sleep(if read == 0 { self.reply_wait(Duration::from_millis(2)) } else { Duration::from_millis(5) });
+            buf[0] = self.endpoint.report_id;
+            let n = self.dev.get_feature_report(&mut buf).map_err(hid_err)?;
+            if n == WIRE_LEN {
+                if let Some(reply) = Reply::parse(&buf[..n]) {
+                    if reply.answers(r) {
+                        if matches!(reply.status, Status::Busy | Status::New) {
+                            self.busy_retries += 1;
+                            continue;
+                        }
+                        return Ok(reply.status);
+                    }
+                    if read < 2 {
+                        continue;
+                    }
+                }
+            }
+            if read == 2 {
+                return Ok(proto::reply_status(&buf[..n]));
+            }
+        }
         Ok(proto::reply_status(&buf))
     }
 
@@ -165,15 +281,15 @@ impl LiveDevice {
     fn send(&mut self, r: &Report) -> Result<()> {
         let wire = self.endpoint.wire(r);
         if !self.def.quirks.ack_every_report {
-            self.dev.send_feature_report(&wire)?;
+            self.dev.send_feature_report(&wire).map_err(hid_err)?;
             return Ok(());
         }
         let mut buf = [0u8; WIRE_LEN];
         for _ in 0..4 {
-            self.dev.send_feature_report(&wire)?;
+            self.dev.send_feature_report(&wire).map_err(hid_err)?;
             sleep(self.reply_wait(Duration::from_millis(1)));
             buf[0] = self.endpoint.report_id;
-            self.dev.get_feature_report(&mut buf)?;
+            self.dev.get_feature_report(&mut buf).map_err(hid_err)?;
             match proto::reply_status(&buf) {
                 Status::Busy => {
                     self.busy_retries += 1;
@@ -232,11 +348,11 @@ impl LiveDevice {
         let mut last = None;
         let first = self.reply_wait(Duration::from_millis(2));
         for attempt in 0..4u64 {
-            self.dev.send_feature_report(&wire)?;
+            self.dev.send_feature_report(&wire).map_err(hid_err)?;
             for read in 0..6u64 {
                 sleep(first + Duration::from_millis(2 * read + 4 * attempt));
                 buf[0] = self.endpoint.report_id;
-                let n = self.dev.get_feature_report(&mut buf)?;
+                let n = self.dev.get_feature_report(&mut buf).map_err(hid_err)?;
                 if n != WIRE_LEN {
                     // short read: treat as retryable rather than parsing stale bytes left in buf
                     continue;
@@ -281,13 +397,13 @@ impl LiveDevice {
         let first = self.reply_wait(Duration::from_millis(5));
         let start = Instant::now();
         let deadline = start + Duration::from_millis(500);
-        self.dev.send_feature_report(&wire).map_err(|e| QueryOnceError::AfterSend(e.into()))?;
+        self.dev.send_feature_report(&wire).map_err(|e| QueryOnceError::AfterSend(hid_err(e)))?;
         let mut wait = first;
         loop {
             sleep(wait);
             wait = Duration::from_millis(5);
             buf[0] = self.endpoint.report_id;
-            let n = self.dev.get_feature_report(&mut buf).map_err(|e| QueryOnceError::AfterSend(e.into()))?;
+            let n = self.dev.get_feature_report(&mut buf).map_err(|e| QueryOnceError::AfterSend(hid_err(e)))?;
             if n == WIRE_LEN {
                 if let Some(reply) = Reply::parse(&buf[..n]) {
                     if reply.answers(r) {
@@ -335,5 +451,61 @@ mod tests {
         assert_ne!(interface_key(&col1), interface_key(&other));
         let odd = CString::new("some-other-path").unwrap();
         assert_eq!(interface_key(&odd), "some-other-path");
+    }
+
+    #[test]
+    fn annotates_macos_usbhost_unknown_errors() {
+        assert_eq!(
+            annotate_hid_message("hidapi error: IOHIDDeviceSetReport failed: (0xE0005000) unknown error code"),
+            "hidapi error: IOHIDDeviceSetReport failed: (0xE0005000) (iokit/usbhost) pipe stalled (kUSBHostReturnPipeStalled)"
+        );
+        assert_eq!(
+            annotate_hid_message("IOHIDDeviceSetReport failed: (0xe0005001) unknown error code"),
+            "IOHIDDeviceSetReport failed: (0xe0005001) (iokit/usbhost) no power (kUSBHostReturnNoPower)"
+        );
+        assert_eq!(
+            annotate_hid_message("IOHIDDeviceSetReport failed: (0xE0005002) unknown error code"),
+            "IOHIDDeviceSetReport failed: (0xE0005002) (iokit/usbhost) redundant (kUSBHostReturnRedundant)"
+        );
+        let other = "IOHIDDeviceSetReport failed: (0xE00002D6) (iokit/common) I/O Timeout";
+        assert_eq!(annotate_hid_message(other), other);
+    }
+
+    #[test]
+    fn classifies_transient_vs_disconnect_io_errors() {
+        assert!(is_transient_io_error(&anyhow!(
+            "hidapi error: IOHIDDeviceSetReport failed: (0xE00002D6) (iokit/common) I/O Timeout"
+        )));
+        assert!(is_transient_io_error(&anyhow!(
+            "hidapi error: IOHIDDeviceSetReport failed: (0xE0005000) (iokit/usbhost) pipe stalled (kUSBHostReturnPipeStalled)"
+        )));
+        assert!(!is_transient_io_error(&anyhow!(
+            "hidapi error: IOHIDDeviceSetReport failed: (0xE00002ED) (iokit/common) device not responding"
+        )));
+        assert!(!is_transient_io_error(&anyhow!("Device is disconnected")));
+        assert!(!is_transient_io_error(&anyhow!("device returned 0xE00002C0 no such device")));
+    }
+
+    #[test]
+    fn min_frame_interval_paces_unacked_wireless_endpoints() {
+        let ep = UsbEndpoint {
+            product_id: 0x00E8,
+            connection: "dongle".into(),
+            interface: 3,
+            usage_page: 0x01,
+            usage: 0x03,
+            alt_usages: vec![],
+            transaction_id: 0x1F,
+            report_id: 0,
+            reply_wait_us: Some(99_900),
+            transaction_ids: Default::default(),
+        };
+        assert_eq!(min_frame_interval_for(&ep, &Quirks::default()), Duration::from_micros(99_900));
+        assert_eq!(
+            min_frame_interval_for(&ep, &Quirks { ack_every_report: true, custom_mode_once: true }),
+            Duration::ZERO
+        );
+        let wired = UsbEndpoint { reply_wait_us: None, ..ep };
+        assert_eq!(min_frame_interval_for(&wired, &Quirks::default()), Duration::ZERO);
     }
 }
