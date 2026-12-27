@@ -30,6 +30,11 @@ may change config and device-file formats; such changes are called out under **C
   Running a newer one updates all three and keeps your install options (an `uncoil-openrgb` task stays as it
   was, on or off); uninstalling removes all three. The separate `uncoild.exe` and `install-task.ps1` remain for
   installing without the app. `install-task.ps1` has a new `-KeepOptions` switch for updating the same way.
+- **Keyboard actuation points.** Set press depth for all keys or selected keys in a hardware profile
+  on the Razer Huntsman V3 Pro Low-profile TKL 8KHz. The app and CLI verify writes by reading them back
+  and can restore original values from the journal. The writable range is 0.1–2.7 mm on firmware 1.01.
+  At 2.8 mm, tested keys did not register when fully pressed.
+
 - **macOS port.** `uncoild`, `uncoil` and the desktop app now build and run on macOS (macOS 11+; Audio meter
   needs macOS 14.2+), using `hidapi`'s `macos-shared-device` feature:
   - Config, status, log, journal and socket live in `~/Library/Application Support/uncoil`.
