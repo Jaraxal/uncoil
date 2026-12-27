@@ -210,9 +210,6 @@ macOS 11+.
 # build the daemon and CLI
 cargo build --release -p uncoild -p uncoil-cli
 
-# optional, once: create a local code-signing identity so TCC permissions survive rebuilds
-scripts/setup-macos-signing.sh
-
 # install and start the LaunchAgent (wraps uncoild in uncoild.app and links ~/.local/bin/uncoil{,d})
 scripts/install-launchagent.sh
 
@@ -220,8 +217,8 @@ scripts/install-launchagent.sh
 cd apps/uncoil && bun install --frozen-lockfile && bun run tauri:build:macos
 ```
 
-Ensure `~/.local/bin` is on your `PATH` to run `uncoil` directly. Without `setup-macos-signing.sh`,
-`uncoild.app` is signed ad-hoc and macOS resets its privacy grants after each rebuild.
+Ensure `~/.local/bin` is on your `PATH` to run `uncoil` directly. macOS may ask for privacy permission
+again after you rebuild and reinstall the helper. OpenRGB integration is unavailable on macOS.
 
 To remove the LaunchAgent, helper bundle and symlinks:
 

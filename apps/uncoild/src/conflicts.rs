@@ -138,11 +138,11 @@ pub fn process_names() -> Vec<String> {
         fn proc_name(pid: libc::c_int, buffer: *mut std::ffi::c_void, buffersize: u32) -> libc::c_int;
     }
     let mut pids = vec![0i32; 4096];
-    let bytes = unsafe { proc_listallpids(pids.as_mut_ptr().cast(), (pids.len() * std::mem::size_of::<i32>()) as _) };
-    if bytes <= 0 {
+    let count = unsafe { proc_listallpids(pids.as_mut_ptr().cast(), (pids.len() * std::mem::size_of::<i32>()) as _) };
+    if count <= 0 {
         return vec![];
     }
-    let count = (bytes as usize / std::mem::size_of::<i32>()).min(pids.len());
+    let count = (count as usize).min(pids.len());
     let mut out = Vec::with_capacity(count);
     let mut path_buf = [0u8; 4096];
     let mut name_buf = [0u8; 256];

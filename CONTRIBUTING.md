@@ -121,11 +121,14 @@ cd apps/uncoil && bun install --frozen-lockfile && bun run check && bun run buil
 cargo test -p uncoil-gui
 cd apps/uncoil && bun run tauri:build:macos
 
-# install / uninstall the LaunchAgent (optional: run setup-macos-signing.sh once first)
-scripts/setup-macos-signing.sh
+# install / uninstall the LaunchAgent
 scripts/install-launchagent.sh
 scripts/uninstall-launchagent.sh
 ```
+
+If you rebuild the helper often, you can run `scripts/setup-macos-signing.sh` once before installing.
+It creates an identity your login keychain trusts for code signing so macOS can keep the helper's
+privacy grants across rebuilds.
 
 The macOS daemon keeps its config, status, log and journal in `~/Library/Application Support/uncoil/`.
 Check `bash -n scripts/install-launchagent.sh scripts/uninstall-launchagent.sh scripts/setup-macos-signing.sh`

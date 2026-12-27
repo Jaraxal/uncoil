@@ -336,6 +336,10 @@ pub fn ours() -> bool {
 /// nothing configured, 2 failed. In live mode it runs as long as OpenRGB does. It writes only OpenRGB's
 /// settings file, in the admin-only folder.
 pub fn once() -> i32 {
+    if cfg!(target_os = "macos") {
+        eprintln!("OpenRGB integration is unavailable on macOS");
+        return 2;
+    }
     if crate::winsec::init() {
         let _ = crate::winsec::enforce_redirection_trust();
     }

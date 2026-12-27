@@ -231,6 +231,8 @@ under `openrgb.devices`.
 
 ## `openrgb`
 
+OpenRGB integration is available on Windows.
+
 Off by default. uncoil drives Razer devices itself; for the rest of the PC (motherboard, GPU, RAM) it can use
 [OpenRGB](https://openrgb.org). `openrgb.mode` says how:
 

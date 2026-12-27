@@ -29,6 +29,8 @@ may change config and device-file formats; such changes are called out under **C
     guidance when the engine isn't answering, privacy-permission notes for reactive/ripple/audio meter,
     clarified Windows-measured Synapse label in About, and `apps/uncoil/src-tauri/tauri.macos.conf.json`
     plus `bun run tauri:build:macos`.
+  - The Core Audio tap pauses when the desk goes dark and recovers after a Core Audio service restart.
+    Display watching uses the main display as a fallback. OpenRGB integration is unavailable on macOS.
   - Added a `macos` CI job in `.github/workflows/ci.yml`, macOS targets in `scripts/notices/about.toml`,
     and macOS documentation in `README.md`, `SECURITY.md`, `CONTRIBUTING.md` and `docs/ARCHITECTURE.md`.
 - **Leave a PC device to its own software.** On the app's PC page, choose a device and pick "Leave it to its

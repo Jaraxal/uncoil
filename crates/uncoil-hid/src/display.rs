@@ -1,7 +1,7 @@
 //! Display power state from Windows (`GUID_CONSOLE_DISPLAY_STATE`) or macOS (IOKit + CoreGraphics), like
 //! Synapse's "turn off lighting when the display turns off".
 
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU8, Ordering};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DisplayState {
@@ -21,12 +21,36 @@ impl DisplayState {
 }
 
 static STATE: AtomicU8 = AtomicU8::new(1);
+static SYSTEM_WAKES: AtomicU32 = AtomicU32::new(0);
 
 pub fn current() -> DisplayState {
     match STATE.load(Ordering::Relaxed) {
         0 => DisplayState::Off,
         2 => DisplayState::Dimmed,
         _ => DisplayState::On,
+    }
+}
+
+/// Counts confirmed OS sleep -> wake cycles (even if suspend was shorter than a debounce window).
+pub fn system_wakes() -> u32 {
+    SYSTEM_WAKES.load(Ordering::Relaxed)
+}
+
+/// Compute whether any display is awake from an online-display query.
+/// - `online_ok && online_asleep.is_empty()` => zero online displays (external monitor off / headless) => `false`.
+/// - `online_ok && !online_asleep.is_empty()` => `true` iff any online display has `asleep == false`.
+/// - `!online_ok` => fallback to `main_id != 0 && !main_asleep(main_id)` (never treat `kCGNullDirectDisplay == 0` as awake).
+#[cfg(any(target_os = "macos", test))]
+fn resolve_display_awake(
+    online_ok: bool,
+    online_asleep: &[bool],
+    main_id: u32,
+    main_asleep: impl FnOnce(u32) -> bool,
+) -> bool {
+    if online_ok {
+        !online_asleep.is_empty() && online_asleep.iter().any(|&asleep| !asleep)
+    } else {
+        main_id != 0 && !main_asleep(main_id)
     }
 }
 
@@ -112,9 +136,9 @@ mod win {
 
 #[cfg(target_os = "macos")]
 mod mac {
-    use super::STATE;
+    use super::{resolve_display_awake, STATE, SYSTEM_WAKES};
     use std::ffi::{c_char, c_void};
-    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
     type CfRunLoopRef = *mut c_void;
     type CfRunLoopSourceRef = *mut c_void;
@@ -129,12 +153,15 @@ mod mac {
     const K_IO_MESSAGE_DEVICE_HAS_POWERED_ON: u32 = 0xe000_0230;
     const K_IO_MESSAGE_CAN_SYSTEM_SLEEP: u32 = 0xe000_0270;
     const K_IO_MESSAGE_SYSTEM_WILL_SLEEP: u32 = 0xe000_0280;
+    const K_IO_MESSAGE_SYSTEM_WILL_NOT_SLEEP: u32 = 0xe000_0290;
     const K_IO_MESSAGE_SYSTEM_HAS_POWERED_ON: u32 = 0xe000_0300;
     const K_IO_GENERAL_INTEREST: &[u8] = b"IOGeneralInterest\0";
     const DISPLAY_WRANGLER: &[u8] = b"IODisplayWrangler\0";
     const K_IO_MAIN_PORT_DEFAULT: u32 = 0;
 
     static ROOT_PORT: AtomicU32 = AtomicU32::new(0);
+    static SYSTEM_SLEEPING: AtomicBool = AtomicBool::new(false);
+    static HAD_SYSTEM_SLEEP: AtomicBool = AtomicBool::new(false);
 
     type PowerCallback = unsafe extern "C" fn(*mut c_void, IoService, u32, *mut c_void);
     type TimerCallback = unsafe extern "C" fn(CfRunLoopTimerRef, *mut c_void);
@@ -142,7 +169,7 @@ mod mac {
     #[link(name = "CoreGraphics", kind = "framework")]
     extern "C" {
         fn CGMainDisplayID() -> u32;
-        fn CGGetActiveDisplayList(max_displays: u32, active_displays: *mut u32, display_count: *mut u32) -> i32;
+        fn CGGetOnlineDisplayList(max_displays: u32, online_displays: *mut u32, display_count: *mut u32) -> i32;
         fn CGDisplayIsAsleep(display: u32) -> i32;
     }
 
@@ -195,14 +222,18 @@ mod mac {
     fn sync_from_display() {
         let mut displays = [0u32; 32];
         let mut count: u32 = 0;
-        let rc = unsafe { CGGetActiveDisplayList(displays.len() as u32, displays.as_mut_ptr(), &mut count) };
-        let awake = if rc == 0 && count > 0 {
-            let n = (count as usize).min(displays.len());
-            displays[..n].iter().any(|&id| unsafe { CGDisplayIsAsleep(id) == 0 })
-        } else {
-            unsafe { CGDisplayIsAsleep(CGMainDisplayID()) == 0 }
-        };
+        let rc = unsafe { CGGetOnlineDisplayList(displays.len() as u32, displays.as_mut_ptr(), &mut count) };
+        let mut asleep = [false; 32];
+        let n = if rc == 0 { (count as usize).min(displays.len()) } else { 0 };
+        for i in 0..n {
+            asleep[i] = unsafe { CGDisplayIsAsleep(displays[i]) != 0 };
+        }
+        let main_id = if rc == 0 { 0 } else { unsafe { CGMainDisplayID() } };
+        let awake = resolve_display_awake(rc == 0, &asleep[..n], main_id, |id| unsafe { CGDisplayIsAsleep(id) != 0 });
         STATE.store(u8::from(awake), Ordering::Relaxed);
+        if awake && HAD_SYSTEM_SLEEP.swap(false, Ordering::Relaxed) {
+            SYSTEM_WAKES.fetch_add(1, Ordering::Relaxed);
+        }
     }
 
     unsafe extern "C" fn power_callback(
@@ -219,23 +250,35 @@ mod mac {
                 }
             }
             K_IO_MESSAGE_SYSTEM_WILL_SLEEP => {
+                SYSTEM_SLEEPING.store(true, Ordering::Relaxed);
+                HAD_SYSTEM_SLEEP.store(true, Ordering::Relaxed);
                 STATE.store(0, Ordering::Relaxed);
                 if root_port != 0 {
                     IOAllowPowerChange(root_port, message_argument as isize);
                 }
             }
-            K_IO_MESSAGE_DEVICE_WILL_POWER_OFF => {
-                STATE.store(0, Ordering::Relaxed);
+            K_IO_MESSAGE_SYSTEM_WILL_NOT_SLEEP => {
+                SYSTEM_SLEEPING.store(false, Ordering::Relaxed);
+                HAD_SYSTEM_SLEEP.store(false, Ordering::Relaxed);
+                sync_from_display();
             }
-            K_IO_MESSAGE_DEVICE_HAS_POWERED_ON | K_IO_MESSAGE_SYSTEM_HAS_POWERED_ON => {
-                STATE.store(1, Ordering::Relaxed);
+            K_IO_MESSAGE_SYSTEM_HAS_POWERED_ON => {
+                SYSTEM_SLEEPING.store(false, Ordering::Relaxed);
+                sync_from_display();
+            }
+            K_IO_MESSAGE_DEVICE_WILL_POWER_OFF | K_IO_MESSAGE_DEVICE_HAS_POWERED_ON
+                if !SYSTEM_SLEEPING.load(Ordering::Relaxed) =>
+            {
+                sync_from_display();
             }
             _ => {}
         }
     }
 
     unsafe extern "C" fn poll_timer(_timer: CfRunLoopTimerRef, _info: *mut c_void) {
-        sync_from_display();
+        if !SYSTEM_SLEEPING.load(Ordering::Relaxed) {
+            sync_from_display();
+        }
     }
 
     pub fn run() {
@@ -306,5 +349,20 @@ mod mac {
                 IONotificationPortDestroy(sys_port);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_display_awake;
+
+    #[test]
+    fn resolve_display_awake_handles_empty_and_null_main_display() {
+        assert!(!resolve_display_awake(true, &[], 0, |_| false));
+        assert!(!resolve_display_awake(true, &[true, true], 1, |_| false));
+        assert!(resolve_display_awake(true, &[true, false], 1, |_| true));
+        assert!(!resolve_display_awake(false, &[], 0, |_| false));
+        assert!(resolve_display_awake(false, &[], 42, |_| false));
+        assert!(!resolve_display_awake(false, &[], 42, |_| true));
     }
 }

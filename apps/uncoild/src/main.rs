@@ -168,6 +168,7 @@ fn main() -> Result<()> {
     }
     match config.openrgb_mode() {
         uncoil_core::config::OpenRgbMode::Off => {}
+        _ if cfg!(target_os = "macos") => log::line("OpenRGB integration is unavailable on macOS"),
         _ if !elevated => log::line(
             "OpenRGB: the hand-off or server is left to the elevated uncoil-openrgb task (install-task.ps1 -OpenRgb)",
         ),
@@ -217,12 +218,15 @@ fn main() -> Result<()> {
         inputs: Arc::new(inputs::Inputs::new()),
         openrgb: openrgb_live::Live::default(),
     });
-    openrgb_live::spawn(shared.clone());
+    if !cfg!(target_os = "macos") {
+        openrgb_live::spawn(shared.clone());
+    }
     let mut listeners = inputs::Listeners::default();
+    let mut listeners_active = true;
     {
         let cfg = shared.config();
         shared.rearrange(&defs);
-        listeners.sync(&cfg, &shared.inputs, &shared.registry, shared.t0);
+        listeners.sync(&cfg, &shared.inputs, &shared.registry, shared.t0, listeners_active);
     }
     let mut connected = shared.registry.connected_ids();
     let mut openrgb_gen = shared.openrgb.generation();
@@ -254,7 +258,7 @@ fn main() -> Result<()> {
                     let cfg = Arc::new(cfg);
                     *shared.config.write().unwrap() = cfg.clone();
                     shared.rearrange(&defs);
-                    listeners.sync(&cfg, &shared.inputs, &shared.registry, shared.t0);
+                    listeners.sync(&cfg, &shared.inputs, &shared.registry, shared.t0, listeners_active);
                     shared.generation.fetch_add(1, Ordering::Relaxed);
                     log::line("config reloaded");
                 }
@@ -289,6 +293,14 @@ fn main() -> Result<()> {
         let step = dt / cfg.display.fade_s.max(0.05);
         let lvl = shared.level();
         shared.set_level(if lvl < target { (lvl + step).min(target) } else { (lvl - step).max(target) });
+        let active = !(cfg!(target_os = "macos")
+            && ds == DisplayState::Off
+            && cfg.display.off_when_display_off
+            && shared.level() <= 0.0);
+        if active != listeners_active {
+            listeners_active = active;
+            listeners.sync(&cfg, &shared.inputs, &shared.registry, shared.t0, listeners_active);
+        }
 
         // pick up new / replugged devices
         if last_scan.is_none_or(|t| now.duration_since(t) >= RESCAN) {
