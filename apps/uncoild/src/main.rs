@@ -99,11 +99,26 @@ impl Shared {
     }
 }
 
-/// Control pipe name. Builds with the `fake` feature let `UNCOIL_PIPE` override it (`--fake`, development);
-/// release builds always use the default, so nothing in the environment can move the daemon's pipe.
+/// Control pipe / socket name. Builds with the `fake` feature let `UNCOIL_PIPE` override it (`--fake`,
+/// development); release builds always use the default, so nothing in the environment can move the daemon's
+/// control endpoint.
 fn pipe_name(default: &str) -> String {
     #[cfg(feature = "fake")]
-    if let Some(name) = std::env::var("UNCOIL_PIPE").ok().filter(|s| s.starts_with(r"\\.\pipe\")) {
+    if let Some(name) = std::env::var("UNCOIL_PIPE").ok().filter(|s| {
+        #[cfg(windows)]
+        {
+            s.starts_with(r"\\.\pipe\")
+        }
+        #[cfg(unix)]
+        {
+            s.starts_with('/')
+        }
+        #[cfg(not(any(windows, unix)))]
+        {
+            let _ = s;
+            false
+        }
+    }) {
         return name;
     }
     default.into()
@@ -134,7 +149,7 @@ fn main() -> Result<()> {
     // so a second uncoild (or anything else that took the name first) cannot create it, and this process
     // exits before it opens a single device.
     let ctl = Arc::new(control::Control { registry: registry.clone(), defs: defs.clone(), status: status.clone() });
-    let name = pipe_name(ipc::PIPE_NAME);
+    let name = pipe_name(&ipc::default_pipe_name());
     if let Err(e) = pipe::serve(&name, Arc::new(move |r| ctl.handle(r))) {
         log::line(&format!(
             "control pipe {name} unavailable ({e:#}): another uncoild, or another program, holds it; exiting"
@@ -153,6 +168,7 @@ fn main() -> Result<()> {
     }
     match config.openrgb_mode() {
         uncoil_core::config::OpenRgbMode::Off => {}
+        _ if cfg!(target_os = "macos") => log::line("OpenRGB integration is unavailable on macOS"),
         _ if !elevated => log::line(
             "OpenRGB: the hand-off or server is left to the elevated uncoil-openrgb task (install-task.ps1 -OpenRgb)",
         ),
@@ -202,12 +218,15 @@ fn main() -> Result<()> {
         inputs: Arc::new(inputs::Inputs::new()),
         openrgb: openrgb_live::Live::default(),
     });
-    openrgb_live::spawn(shared.clone());
+    if !cfg!(target_os = "macos") {
+        openrgb_live::spawn(shared.clone());
+    }
     let mut listeners = inputs::Listeners::default();
+    let mut listeners_active = true;
     {
         let cfg = shared.config();
         shared.rearrange(&defs);
-        listeners.sync(&cfg, &shared.inputs, &shared.registry, shared.t0);
+        listeners.sync(&cfg, &shared.inputs, &shared.registry, shared.t0, listeners_active);
     }
     let mut connected = shared.registry.connected_ids();
     let mut openrgb_gen = shared.openrgb.generation();
@@ -239,7 +258,7 @@ fn main() -> Result<()> {
                     let cfg = Arc::new(cfg);
                     *shared.config.write().unwrap() = cfg.clone();
                     shared.rearrange(&defs);
-                    listeners.sync(&cfg, &shared.inputs, &shared.registry, shared.t0);
+                    listeners.sync(&cfg, &shared.inputs, &shared.registry, shared.t0, listeners_active);
                     shared.generation.fetch_add(1, Ordering::Relaxed);
                     log::line("config reloaded");
                 }
@@ -274,6 +293,14 @@ fn main() -> Result<()> {
         let step = dt / cfg.display.fade_s.max(0.05);
         let lvl = shared.level();
         shared.set_level(if lvl < target { (lvl + step).min(target) } else { (lvl - step).max(target) });
+        let active = !(cfg!(target_os = "macos")
+            && ds == DisplayState::Off
+            && cfg.display.off_when_display_off
+            && shared.level() <= 0.0);
+        if active != listeners_active {
+            listeners_active = active;
+            listeners.sync(&cfg, &shared.inputs, &shared.registry, shared.t0, listeners_active);
+        }
 
         // pick up new / replugged devices
         if last_scan.is_none_or(|t| now.duration_since(t) >= RESCAN) {
@@ -569,7 +596,7 @@ fn fake_mode() -> Result<()> {
         ..Default::default()
     };
     let ctl = Arc::new(control::Control { registry, defs, status: Arc::new(Mutex::new(status)) });
-    let name = pipe_name(r"\\.\pipe\uncoil-fake");
+    let name = pipe_name(&ipc::fake_pipe_name());
     pipe::serve(&name, Arc::new(move |r| ctl.handle(r)))?;
     println!("uncoild --fake: serving fake devices on {name}");
     loop {

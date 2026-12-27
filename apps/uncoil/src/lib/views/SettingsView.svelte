@@ -27,6 +27,7 @@
 		if (config.openrgb_hardware_rainbow !== undefined) config.openrgb_hardware_rainbow = m === 'hardware';
 	}
 	const listed = $derived(config.openrgb?.devices.length ?? 0);
+	const isMac = typeof navigator !== 'undefined' && /Mac/i.test(navigator.userAgent);
 	const live = $derived(app.status?.openrgb ?? null);
 	const liveText = $derived.by(() => {
 		if (!app.status) return 'The engine isn’t running.';
@@ -40,30 +41,39 @@
 
 <Workspace title={pageTitle('settings')} subtitle={now ? `Your display is ${now}; lighting is at ${Math.round((app.status?.level ?? 1) * 100)}%.` : 'How lighting follows your monitor, and other RGB on your PC.'}>
 	<section class="card" aria-labelledby="display-title">
-		<h2 id="display-title" class="section-title">When the display sleeps or dims</h2>
-		<Toggle label="Turn lighting off when the display sleeps" bind:checked={d.off_when_display_off} hint="Fades the desk out when Windows turns the display off, and back when it wakes, like Synapse does." />
-		<Slider label="Brightness while the display is dimmed" min={0} max={100} bind:value={() => Math.round(d.dim_level * 100), (v) => (d.dim_level = v / 100)} format={(v) => `${Math.round(v)}%`} hint="Windows dims the screen shortly before it sleeps. Lighting follows it down to this level." />
+		<h2 id="display-title" class="section-title">{isMac ? 'When the display sleeps' : 'When the display sleeps or dims'}</h2>
+		<Toggle label="Turn lighting off when the display sleeps" bind:checked={d.off_when_display_off} hint={isMac ? 'Fades the desk out when macOS turns the display off, and back when it wakes, like Synapse does.' : 'Fades the desk out when Windows turns the display off, and back when it wakes, like Synapse does.'} />
+		{#if !isMac}
+			<Slider label="Brightness while the display is dimmed" min={0} max={100} bind:value={() => Math.round(d.dim_level * 100), (v) => (d.dim_level = v / 100)} format={(v) => `${Math.round(v)}%`} hint="Windows dims the screen shortly before it sleeps. Lighting follows it down to this level." />
+		{/if}
 		<Slider label="Fade time" min={0} max={5} step={0.1} bind:value={d.fade_s} format={(v) => `${v.toFixed(1)} s`} hint="How long lighting takes to fade out or come back." />
 	</section>
 	<section class="card" aria-labelledby="rgb-title">
-		<div class="head">
-			<h2 id="rgb-title" class="section-title">Motherboard, GPU and RAM lighting</h2>
-			<p class="hint">uncoil uses OpenRGB for the lighting on the rest of your PC. Razer devices are always left to uncoil.</p>
-		</div>
-		<OptionList label="OpenRGB" options={MODES} value={mode} onchange={setMode} />
-		{#if mode === 'hardware'}
-			<p class="hint">
-				When you sign in, OpenRGB runs once to put each device listed under <code>openrgb.devices</code> in config.json on its own built-in mode, then exits. Nothing happens until you list a device there ({listed === 0 ? 'none listed now' : `${listed} listed now`}).
-			</p>
-		{:else if mode === 'live'}
-			<p class="hint">OpenRGB runs in the background and uncoil sends it the desk effect, so the rest of your PC lights up with your Razer devices. Brightness and the display settings above apply to it too.</p>
-			<p class="status" role="status"><span class="dot" class:on={live?.state === 'connected'} class:warn={live?.state === 'error'} aria-hidden="true"></span>{liveText}</p>
-		{/if}
-		{#if mode !== 'off'}
-			<p class="hint">
-				It needs OpenRGB installed and uncoil installed with <code>-OpenRgb</code> (<code>scripts\install-task.ps1 -OpenRgb</code>, one administrator prompt), because OpenRGB needs administrator rights to reach the motherboard and RAM.
-			</p>
-			<div><button type="button" class="btn-quiet" onclick={() => openExternal(CONFIG_DOC_URL)}>Configuration guide<ExternalLink size={14} /></button></div>
+		{#if isMac}
+			<div class="head">
+				<h2 id="rgb-title" class="section-title">OpenRGB</h2>
+				<p class="hint">OpenRGB integration is unavailable on macOS.</p>
+			</div>
+		{:else}
+			<div class="head">
+				<h2 id="rgb-title" class="section-title">Motherboard, GPU and RAM lighting</h2>
+				<p class="hint">uncoil uses OpenRGB for the lighting on the rest of your PC. Razer devices are always left to uncoil.</p>
+			</div>
+			<OptionList label="OpenRGB" options={MODES} value={mode} onchange={setMode} />
+			{#if mode === 'hardware'}
+				<p class="hint">
+					When you sign in, OpenRGB runs once to put each device listed under <code>openrgb.devices</code> in config.json on its own built-in mode, then exits. Nothing happens until you list a device there ({listed === 0 ? 'none listed now' : `${listed} listed now`}).
+				</p>
+			{:else if mode === 'live'}
+				<p class="hint">OpenRGB runs in the background and uncoil sends it the desk effect, so the rest of your PC lights up with your Razer devices. Brightness and the display settings above apply to it too.</p>
+				<p class="status" role="status"><span class="dot" class:on={live?.state === 'connected'} class:warn={live?.state === 'error'} aria-hidden="true"></span>{liveText}</p>
+			{/if}
+			{#if mode !== 'off'}
+				<p class="hint">
+					It needs OpenRGB installed and uncoil installed with <code>-OpenRgb</code> (<code>scripts\install-task.ps1 -OpenRgb</code>, one administrator prompt), because OpenRGB needs administrator rights to reach the motherboard and RAM.
+				</p>
+				<div><button type="button" class="btn-quiet" onclick={() => openExternal(CONFIG_DOC_URL)}>Configuration guide<ExternalLink size={14} /></button></div>
+			{/if}
 		{/if}
 	</section>
 </Workspace>

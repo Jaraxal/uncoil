@@ -82,38 +82,87 @@ impl Inputs {
     }
 }
 
-/// Starts and stops the key listener and the audio meter to match the active effect.
+/// Tracks an optional input listener handle alongside whether config enablement has been logged.
+struct ManagedAudio<T> {
+    running: Option<(T, u32)>,
+    announced: bool,
+}
+
+impl<T> Default for ManagedAudio<T> {
+    fn default() -> Self {
+        Self { running: None, announced: false }
+    }
+}
+
+impl<T> ManagedAudio<T> {
+    /// Returns `Some(msg)` when a config-level on/off line should be logged; pauses and resumes quietly
+    /// when only `active` (display power) changes.
+    fn sync(&mut self, want: bool, fps: u32, active: bool, start: impl FnOnce(Duration) -> T) -> Option<&'static str> {
+        if !want {
+            self.running = None;
+            if self.announced {
+                self.announced = false;
+                return Some("audio meter off");
+            }
+            return None;
+        }
+        if !active {
+            self.running = None;
+            return None;
+        }
+        if self.running.as_ref().is_some_and(|(_, f)| *f != fps) {
+            self.running = None;
+        }
+        if self.running.is_none() {
+            let interval = Duration::from_secs_f32(1.0 / fps as f32);
+            self.running = Some((start(interval), fps));
+            if !self.announced {
+                self.announced = true;
+                return Some("audio meter on");
+            }
+        }
+        None
+    }
+}
+
+/// Starts and stops the key listener and the audio meter to match the active effect, and pauses them
+/// quietly while the display is off so the macOS Core Audio tap does not hold a sleep assertion.
 #[derive(Default)]
 pub struct Listeners {
     keys: Option<KeyListener>,
     /// The meter and the poll rate it was started with.
-    audio: Option<(AudioMeter, u32)>,
+    audio: ManagedAudio<AudioMeter>,
+    keys_announced: bool,
 }
 
 impl Listeners {
-    pub fn sync(&mut self, cfg: &Config, inputs: &Arc<Inputs>, registry: &Arc<Registry>, t0: Instant) {
+    pub fn sync(&mut self, cfg: &Config, inputs: &Arc<Inputs>, registry: &Arc<Registry>, t0: Instant, active: bool) {
         let want_keys = cfg.effect.uses_keys();
-        if want_keys && self.keys.is_none() {
+        if !want_keys {
+            if self.keys.take().is_some() {
+                inputs.clear_presses();
+            }
+            if self.keys_announced {
+                self.keys_announced = false;
+                log::line("key listener off");
+            }
+        } else if !active {
+            if self.keys.take().is_some() {
+                inputs.clear_presses();
+            }
+        } else if self.keys.is_none() {
             self.keys = KeyListener::start(key_callback(inputs.clone(), registry.clone(), t0));
-            log::line(if self.keys.is_some() { "key listener on" } else { "key listener unavailable" });
-        } else if !want_keys && self.keys.is_some() {
-            self.keys = None;
-            inputs.clear_presses();
-            log::line("key listener off");
+            if !self.keys_announced {
+                self.keys_announced = true;
+                log::line(if self.keys.is_some() { "key listener on" } else { "key listener unavailable" });
+            }
         }
 
         let fps = cfg.fps.clamp(5, 60);
         let want_audio = cfg.effect.uses_audio();
-        if self.audio.as_ref().is_some_and(|(_, f)| !want_audio || *f != fps) {
-            self.audio = None;
-            if !want_audio {
-                log::line("audio meter off");
-            }
-        }
-        if want_audio && self.audio.is_none() {
-            let interval = Duration::from_secs_f32(1.0 / fps as f32);
-            self.audio = Some((AudioMeter::start(interval, inputs.audio.clone()), fps));
-            log::line("audio meter on");
+        let level = inputs.audio.clone();
+        if let Some(msg) = self.audio.sync(want_audio, fps, active, |interval| AudioMeter::start(interval, level)) {
+            log::line(msg);
         }
     }
 }
@@ -198,5 +247,36 @@ mod tests {
         assert_eq!(p.len(), 2);
         let w = desk(&defs(), &Config::default(), &connected).key_position("W", |_| true).unwrap();
         assert!(p.iter().all(|p| (p.x, p.y) == w));
+    }
+
+    #[test]
+    fn managed_audio_pauses_when_inactive_and_resumes_quietly() {
+        let mut audio: ManagedAudio<u32> = ManagedAudio::default();
+        let mut starts = 0u32;
+        let mut mk = |_interval| {
+            starts += 1;
+            starts
+        };
+        assert_eq!(audio.sync(true, 30, true, &mut mk), Some("audio meter on"));
+        assert_eq!(audio.running, Some((1, 30)));
+        assert_eq!(audio.sync(true, 30, false, &mut mk), None);
+        assert_eq!(audio.running, None);
+        assert!(audio.announced, "pause keeps announcement so wake does not spam the log");
+        assert_eq!(audio.sync(true, 30, true, &mut mk), None);
+        assert_eq!(audio.running, Some((2, 30)));
+        // FPS change restarts quietly without re-announcing.
+        assert_eq!(audio.sync(true, 60, true, &mut mk), None);
+        assert_eq!(audio.running, Some((3, 60)));
+        // Disabling in config stops and logs off once.
+        assert_eq!(audio.sync(false, 60, true, &mut mk), Some("audio meter off"));
+        assert_eq!(audio.running, None);
+        assert!(!audio.announced);
+        assert_eq!(audio.sync(false, 60, true, &mut mk), None);
+        // Starting while display is already off defers opening and announcement until active.
+        assert_eq!(audio.sync(true, 30, false, &mut mk), None);
+        assert_eq!(audio.running, None);
+        assert!(!audio.announced);
+        assert_eq!(audio.sync(true, 30, true, &mut mk), Some("audio meter on"));
+        assert_eq!(audio.running, Some((4, 30)));
     }
 }
