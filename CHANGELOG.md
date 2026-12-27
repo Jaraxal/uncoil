@@ -33,6 +33,9 @@ may change config and device-file formats; such changes are called out under **C
     Display watching uses the main display as a fallback. OpenRGB integration is unavailable on macOS.
   - Added a `macos` CI job in `.github/workflows/ci.yml`, macOS targets in `scripts/notices/about.toml`,
     and macOS documentation in `README.md`, `SECURITY.md`, `CONTRIBUTING.md` and `docs/ARCHITECTURE.md`.
+- **Audio meter options.** The audio meter now supports `origin` (`left` or
+  `center`), `palette` (`meter`, `single` with `color`, or `rainbow`), and `background` (`transparent`,
+  `off`, or `color` with `background_color`), with matching controls in Effect settings.
 - **Leave a PC device to its own software.** On the app's PC page, choose a device and pick "Leave it to its
   own software" (it lands in `openrgb.live.exclude`; "Light it again" undoes it). Besides no longer sending it
   frames, uncoil's OpenRGB now turns off any detector whose name the exclusion matches and restarts, so
@@ -46,6 +49,15 @@ may change config and device-file formats; such changes are called out under **C
   again. Changes wait for two looks in a row to agree, so a program starting up costs one OpenRGB restart.
   The PC page lists the devices under "Run by other software". This replaces the single "skip RAM while
   iCUE runs" rule, which also stays covered: iCUE claims all RAM.
+- **Three new device definitions:** Razer Naga V3 Pro (`0x00E7` wired and `0x00E8` dongle), Razer Huntsman
+  V3 Pro Low-profile Tenkeyless 8KHz (`0x02E6`, with keyboard case art), and Razer Leviathan V2 X (`0x054A`).
+  Live lighting and read-only checks passed on all three. The Naga's scroll mode was saved and restored
+  via dongle. Writes for unverified features still require a read-only check.
+  [Hardware report](https://github.com/justinthevoid/uncoil/pull/51).
+- **Protocol extensions:** per-endpoint HID feature `report_id` (used by Leviathan V2 X on `0x07`), support
+  for `0F/80` whole-device lighting regions with `led = 0` and non-zero dimensions, and HyperScroll Gen-2
+  scroll mode support (`[scroll] v2_mode = true`, `02/30` / `02/B0`, `precision_tactile` / `precision-tactile`
+  in the daemon, CLI, and Performance view).
 - **Who lights it, per PC device.** The PC page's new "Who lights it" choice pins a device: Automatic (the
   table above decides), uncoil always (even while a program that claims it runs), or a program while it runs,
   for when a program lights more than its own make, such as iCUE driving an ASUS motherboard through its
@@ -61,11 +73,24 @@ may change config and device-file formats; such changes are called out under **C
   `2`), the daemon drives only uncoil's own server, and a second OpenRGB beside it shows as a conflict.
 - **Turning live OpenRGB off closes OpenRGB** within a couple of seconds, instead of leaving it holding the
   devices until sign-out.
+- **Onboard effects wording** now shows "mat" only for `mousemat` devices and "device" for `other` and
+  `headset` devices.
 - **iCUE starting after uncoil** now makes live mode let go of the RAM within a few seconds; it was checked
   only when the daemon connected to OpenRGB, so RAM could be written by both.
 
 ### Changed
 
+- **Device-scoped Studio bounds.** Layers masked to devices or keys use the bounds of the targeted devices.
+  Previously saved masked Audio meter and Fire layers can look different. Fire uses these bounds to set
+  the front edge and flame height.
+
+- **`Kind::Other` default placement.** Soundbars and other `Kind::Other` devices without a saved placement
+  now default centred above the keyboard, falling back to `(8.125, -3.0)` when no keyboard is on the desk.
+- **The desk shows only detected devices.** Disconnected hardware no longer appears as ghosts on the desk
+  preview, top tabs or Devices page, while saved desk positions in `config.json` are preserved and reapplied
+  when a device reconnects. Hot-plugging, unplugging or stopping `uncoild` now updates device tabs, the
+  Devices list and lighting targets live, returning cleanly to the Desk tab or Whole desk when the selected
+  device disconnects and showing an empty state when nothing is detected.
 - **Website:** a new landing page, "Uncoiling". The desk's 113 real LEDs start wound into the uncoil spiral,
   unwind onto their measured positions as you scroll, and the app's own traced device drawings draw themselves
   in before the wave switches on; the same points then carry the measured numbers, one field across the desk,

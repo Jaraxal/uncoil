@@ -141,18 +141,24 @@ turns each one into a desk position straight away; it never records which key it
 
 ### `audio_meter`
 
-The desk fills left to right with the system audio peak level, green to yellow to red. uncoild reads only
-Windows' peak level for the default playback device, one number, never the audio itself.
+The meter fills in response to the system audio peak level. By default it fills from left to right and
+shifts from green through yellow to red. uncoild uses Windows' peak level for the default playback device,
+a single number.
 
 | Key | Default | Meaning |
 |---|---|---|
 | `sensitivity` | `1` | Multiplies the level before it is drawn. |
+| `origin` | `"left"` | `"left"` fills left to right. `"center"` fills outward in both directions. |
+| `palette` | `"meter"` | `"meter"` colors the fill by level. `"single"` uses one color. `"rainbow"` spreads a spectrum across the meter. |
+| `color` | `null` | RGB array for `"single"`. Omit it to use amber. |
+| `background` | `"transparent"` | `"transparent"` lets lower Studio layers show through. `"off"` makes unfilled LEDs black. `"color"` fills them with a custom color. |
+| `background_color` | `null` | RGB array for the `"color"` background. Omit it to use black. |
 
 ### `studio`
 
 Layers of effects, bottom first. Each enabled layer is blended over the ones below it where its mask covers
-an LED. Reactive, ripple, starlight and the audio meter are transparent where they are dark, so they can sit
-on top of another effect.
+an LED. Reactive, ripple and starlight let lower layers show through where they are dark. The audio meter
+does the same with its default `"transparent"` background.
 
 ```json
 "effect": {

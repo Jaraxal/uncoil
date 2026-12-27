@@ -79,10 +79,12 @@ pub fn fake_defs() -> Vec<std::sync::Arc<DeviceDef>> {
     defs.into_iter().map(std::sync::Arc::new).collect()
 }
 
-/// The devices `uncoild --fake` shows as connected: the supported keyboard and mouse (devices with a key
-/// map) and the experimental DeathAdder V3 Pro.
+/// The devices `uncoild --fake` emulates: BlackWidow, Basilisk, and the experimental DeathAdder V3 Pro.
 pub fn connected_fakes(defs: &[std::sync::Arc<DeviceDef>]) -> Vec<std::sync::Arc<DeviceDef>> {
-    defs.iter().filter(|d| (!d.is_experimental() && d.has(Feature::Keymap)) || d.id == DEATHADDER_ID).cloned().collect()
+    defs.iter()
+        .filter(|d| matches!(d.id.as_str(), "razer-blackwidow-v4-pro-75" | "razer-basilisk-v3-pro" | DEATHADDER_ID))
+        .cloned()
+        .collect()
 }
 
 /// The Razer device without a definition that `uncoild --fake` reports in `status` (a product id no device

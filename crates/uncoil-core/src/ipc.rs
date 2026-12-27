@@ -562,6 +562,9 @@ pub struct Capabilities {
     pub features: Vec<Feature>,
     #[serde(default)]
     pub hw_effects: Vec<String>,
+    /// Whether the scroll wheel supports the Gen-2 precision tactile mode.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub scroll_v2_mode: bool,
     #[serde(default)]
     pub keymap_layers: Vec<Layer>,
     #[serde(default)]

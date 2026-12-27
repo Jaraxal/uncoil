@@ -45,11 +45,12 @@ export function scheduleSave(config: Config) {
 	}, 300);
 }
 
+let missedStatusPolls = 0;
+
 export async function pollStatus() {
-	try {
-		app.status = await getStatus();
-	} catch {
-		app.status = null;
-	}
+	const status = await getStatus().catch(() => null);
+	missedStatusPolls = status ? 0 : missedStatusPolls + 1;
+	// Keep the last desk and editor open through two missed polls. A fresh snapshot wins immediately.
+	if (status || missedStatusPolls >= 3) app.status = status;
 	app.statusKnown = true;
 }
