@@ -189,7 +189,7 @@ mod platform {
 
     extern "C" {
         fn uncoil_audio_tap_open() -> *mut c_void;
-        fn uncoil_audio_tap_take_peak(ctx: *mut c_void) -> f32;
+        fn uncoil_audio_tap_take_peak(ctx: *mut c_void, out_peak: *mut f32) -> bool;
         fn uncoil_audio_tap_close(ctx: *mut c_void);
     }
 
@@ -215,9 +215,11 @@ mod platform {
             Self::open_system()
         }
 
-        /// Recent peak since the previous call, 0..1.
+        /// Recent peak since the previous call, 0..1; `None` if Core Audio restarted.
         pub fn peak(&self) -> Option<f32> {
-            Some(unsafe { uncoil_audio_tap_take_peak(self.0.as_ptr()) })
+            let mut v = 0.0f32;
+            let ok = unsafe { uncoil_audio_tap_take_peak(self.0.as_ptr(), &mut v) };
+            ok.then_some(v)
         }
     }
 }

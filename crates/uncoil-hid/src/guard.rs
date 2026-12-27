@@ -32,7 +32,9 @@ pub const TURN: Duration = Duration::from_millis(20);
 pub enum Opened {
     /// Created it, or opened the one another program created.
     Shared,
-    /// Neither possible (or not Windows): uncoil runs without it.
+    /// This OS does not use the Windows Razer named mutex.
+    NotNeeded,
+    /// Could not create or open the mutex on Windows: uncoil runs without it.
     Without(String),
 }
 
@@ -90,7 +92,7 @@ impl RazerLock {
         #[cfg(not(windows))]
         {
             let _ = name;
-            RazerLock { opened: Opened::Without("not needed on this OS".into()) }
+            RazerLock { opened: Opened::NotNeeded }
         }
     }
 
@@ -553,5 +555,15 @@ mod tests {
         h.release();
         stop.store(true, std::sync::atomic::Ordering::Relaxed);
         busy.join().unwrap();
+    }
+}
+
+#[cfg(all(test, not(windows)))]
+mod non_win_tests {
+    use super::*;
+
+    #[test]
+    fn non_windows_reports_lock_not_needed() {
+        assert_eq!(RazerLock::open(NAME).opened(), &Opened::NotNeeded);
     }
 }

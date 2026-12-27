@@ -9,6 +9,18 @@ may change config and device-file formats; such changes are called out under **C
 
 ### Fixed
 
+- **`uncoild` reliability, macOS display/audio handling, and log hygiene.** Fixed `CGDisplayIsAsleep(0)`
+  treating zero online displays as awake, replaced blind IOKit sleep/wake overrides with online-display
+  checks (ignoring Dark Wakes and `IODisplayWrangler` dim transitions), and added a 3 s display-off debounce
+  plus confirmed OS sleep/wake tracking. Hardened device lifecycle with background `prepare()` + exponential
+  open/`re-prepare` backoff, transient HID timeout/stall tolerance before tearing down renderers, wireless
+  frame pacing derived from `reply_wait_us`, full `prepare()` status checking with `Busy`/`New` retries, and
+  `refresh_devices()` error propagation so failed rescans cannot drop live devices. Paused the macOS Core
+  Audio Process Tap while the display is off and recovered after `coreaudiod` restarts via
+  `kAudioHardwarePropertyServiceRestarted`. Decoded macOS `IOUSBHostFamily` `0xE0005000`–`0xE0005002` errors
+  instead of logging `"unknown error code"`, ignored known non-lighting product ID `0x0592` (Razer Barracuda
+  V2 Pro) while logging USB product strings for unknown devices, added `Opened::NotNeeded` on non-Windows OSes,
+  slowed config polling to 250 ms with coalesced reload logging, and logged clean `SIGTERM`/`SIGINT` shutdown.
 - **Desktop app hardware-trust, persistence, and shell continuity fixes.** Device views now pin onboard
   profiles explicitly (never guessing Profile 1 when the active profile is unknown), freeze confirmation
   snapshots with key-repeat guards and disconnect cancellation (clearing capabilities while preserving dimmed

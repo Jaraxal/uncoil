@@ -341,6 +341,14 @@ fn default_features() -> Vec<Feature> {
 
 /// Razer's USB vendor id; every device file must use it.
 pub const RAZER_VID: u16 = 0x1532;
+/// Known Razer USB product IDs that have no lighting or supported uncoil controls (e.g. non-RGB audio
+/// receivers), so uncoil ignores them cleanly instead of flagging them as unsupported devices.
+pub const IGNORED_PIDS: &[(u16, &str)] = &[(0x0592, "Razer Barracuda V2 Pro")];
+
+/// Whether a Razer USB product ID is intentionally ignored (known non-lighting / unsupported accessory).
+pub fn is_ignored_pid(pid: u16) -> bool {
+    IGNORED_PIDS.iter().any(|&(p, _)| p == pid)
+}
 /// Transaction ids Razer devices use (OpenRazer and the maintainer's devices).
 pub const TRANSACTION_IDS: [u8; 4] = [0x1F, 0x3F, 0x9F, 0xFF];
 /// Matrix limits: a frame row (5 bytes + 3 per column) must fit one report's 80 argument bytes.
@@ -1298,5 +1306,19 @@ mod tests {
         let ex = DeviceDef::from_toml(&base.replace("release_delta = 256", "release_delta = 256\nexclude_keys = [31]"))
             .unwrap();
         assert_eq!(ex.actuation_keys().into_iter().map(|k| k.id).collect::<Vec<_>>(), vec![127]);
+    }
+
+    #[test]
+    fn ignored_pids_do_not_collide_with_builtins() {
+        assert!(is_ignored_pid(0x0592));
+        assert!(!is_ignored_pid(0x00E8));
+        let defs = builtin();
+        for &(pid, name) in IGNORED_PIDS {
+            assert!(!name.is_empty());
+            assert!(
+                defs.iter().all(|d| d.endpoint_for(pid).is_none()),
+                "ignored PID 0x{pid:04X} ({name}) also has a built-in device definition"
+            );
+        }
     }
 }

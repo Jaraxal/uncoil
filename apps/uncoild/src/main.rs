@@ -28,7 +28,7 @@ use anyhow::Result;
 use hidapi::HidApi;
 use std::collections::{HashMap, HashSet};
 use std::ffi::CString;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Mutex, RwLock};
 use std::thread;
@@ -42,10 +42,201 @@ use uncoil_hid::display::{self, DisplayState};
 use uncoil_hid::transport::{self, LiveDevice};
 
 const RESCAN: Duration = Duration::from_secs(5);
+const CONFIG_POLL: Duration = Duration::from_millis(250);
+const DISPLAY_OFF_DEBOUNCE: Duration = Duration::from_secs(3);
+const RELOAD_COALESCE: Duration = Duration::from_secs(2);
 const STATUS_EVERY: Duration = Duration::from_secs(2);
 const TICK: Duration = Duration::from_millis(33);
 /// Windows' default timer resolution, the granularity of a channel's `recv_timeout`.
 const TIMER_TICK: Duration = Duration::from_millis(16);
+const MAX_TRANSIENT_FRAME_ERRORS: u32 = 3;
+const OPEN_BACKOFF_INITIAL: Duration = Duration::from_secs(5);
+const OPEN_BACKOFF_MAX: Duration = Duration::from_secs(30);
+const PREPARE_BACKOFF_INITIAL: Duration = Duration::from_secs(1);
+const PREPARE_BACKOFF_MAX: Duration = Duration::from_secs(15);
+
+#[cfg(unix)]
+mod signal {
+    use std::sync::atomic::{AtomicI32, Ordering};
+
+    static SHUTDOWN_SIGNAL: AtomicI32 = AtomicI32::new(0);
+
+    extern "C" fn handle_signal(sig: libc::c_int) {
+        SHUTDOWN_SIGNAL.store(sig, Ordering::Relaxed);
+    }
+
+    pub fn install() {
+        unsafe {
+            libc::signal(libc::SIGTERM, handle_signal as *const () as libc::sighandler_t);
+            libc::signal(libc::SIGINT, handle_signal as *const () as libc::sighandler_t);
+        }
+    }
+
+    pub fn take() -> Option<&'static str> {
+        match SHUTDOWN_SIGNAL.swap(0, Ordering::Relaxed) {
+            0 => None,
+            libc::SIGTERM => Some("SIGTERM"),
+            libc::SIGINT => Some("SIGINT"),
+            _ => Some("signal"),
+        }
+    }
+}
+
+#[cfg(not(unix))]
+mod signal {
+    pub fn install() {}
+    pub fn take() -> Option<&'static str> {
+        None
+    }
+}
+
+/// Debounces brief `DisplayState::Off` glitches (e.g. external monitor HPD flickers) while reporting wakes
+/// immediately and honouring confirmed OS sleep/wake cycles even when shorter than the debounce window.
+struct DisplayFilter {
+    effective: DisplayState,
+    off_since: Option<Instant>,
+    debounce: Duration,
+    last_system_wakes: u32,
+}
+
+impl DisplayFilter {
+    fn new(initial: DisplayState, debounce: Duration, system_wakes: u32) -> Self {
+        Self { effective: initial, off_since: None, debounce, last_system_wakes: system_wakes }
+    }
+
+    /// Returns `(effective_state, logged_transition, should_bump_wake)`.
+    fn update(
+        &mut self,
+        raw: DisplayState,
+        system_wakes: u32,
+        now: Instant,
+    ) -> (DisplayState, Option<DisplayState>, bool) {
+        let sys_woke = system_wakes != self.last_system_wakes;
+        self.last_system_wakes = system_wakes;
+        if raw == DisplayState::Off {
+            if self.effective != DisplayState::Off {
+                let since = *self.off_since.get_or_insert(now);
+                if now.duration_since(since) >= self.debounce {
+                    self.effective = DisplayState::Off;
+                    self.off_since = None;
+                    return (self.effective, Some(DisplayState::Off), sys_woke);
+                }
+            }
+            return (self.effective, None, sys_woke);
+        }
+        self.off_since = None;
+        if raw != self.effective {
+            let was_off = self.effective == DisplayState::Off;
+            self.effective = raw;
+            return (self.effective, Some(raw), was_off || sys_woke);
+        }
+        (self.effective, None, sys_woke)
+    }
+}
+
+#[derive(Debug, Clone)]
+struct Backoff {
+    initial: Duration,
+    max: Duration,
+    next_delay: Duration,
+    next_at: Option<Instant>,
+}
+
+impl Backoff {
+    fn new(initial: Duration, max: Duration) -> Self {
+        Self { initial, max, next_delay: initial, next_at: None }
+    }
+
+    fn due(&self, now: Instant) -> bool {
+        self.next_at.is_none_or(|t| now >= t)
+    }
+
+    fn fail(&mut self, now: Instant) {
+        self.next_at = Some(now + self.next_delay);
+        self.next_delay = self.next_delay.saturating_mul(2).min(self.max);
+    }
+
+    fn reset(&mut self) {
+        self.next_delay = self.initial;
+        self.next_at = None;
+    }
+}
+
+struct OpenBackoff {
+    backoff: Backoff,
+    last_error: Option<String>,
+}
+
+struct ReloadLogCoalescer {
+    window: Duration,
+    last_log: Option<Instant>,
+    suppressed: u32,
+}
+
+impl ReloadLogCoalescer {
+    fn new(window: Duration) -> Self {
+        Self { window, last_log: None, suppressed: 0 }
+    }
+
+    fn on_reload(&mut self, now: Instant) -> Option<String> {
+        match self.last_log {
+            None => {
+                self.last_log = Some(now);
+                Some("config reloaded".into())
+            }
+            Some(last) if now.duration_since(last) >= self.window => {
+                let msg = if self.suppressed > 0 {
+                    let n = self.suppressed;
+                    self.suppressed = 0;
+                    format!("config reloaded ({n} more)")
+                } else {
+                    "config reloaded".into()
+                };
+                self.last_log = Some(now);
+                Some(msg)
+            }
+            Some(_) => {
+                self.suppressed += 1;
+                None
+            }
+        }
+    }
+
+    fn flush(&mut self, now: Instant) -> Option<String> {
+        if self.suppressed == 0 {
+            return None;
+        }
+        if self.last_log.is_some_and(|last| now.duration_since(last) >= self.window) {
+            let n = self.suppressed;
+            self.suppressed = 0;
+            self.last_log = Some(now);
+            return Some(format!("config reloaded ({n} more)"));
+        }
+        None
+    }
+}
+
+/// Removes `path` from `Shared::opening_paths` on exit or after promoting into `Shared::open_paths`.
+struct OpeningGuard {
+    shared: Arc<Shared>,
+    path: CString,
+    active: bool,
+}
+
+impl OpeningGuard {
+    fn release(&mut self) {
+        if self.active {
+            self.active = false;
+            self.shared.opening_paths.lock().unwrap().remove(&self.path);
+        }
+    }
+}
+
+impl Drop for OpeningGuard {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
 
 /// State shared between the main loop and device threads.
 struct Shared {
@@ -55,6 +246,8 @@ struct Shared {
     /// Bumped when the desk changes without a config change (a device connected or went away), so threads
     /// re-place their LEDs.
     desk_generation: AtomicU32,
+    /// Set when a device registers or unregisters so the main loop rearranges the desk immediately.
+    registry_dirty: AtomicBool,
     /// Razer devices on the bus with no definition (for status).
     unknown: Mutex<Vec<UnknownDevice>>,
     /// Other programs running that drive the same devices (for status).
@@ -65,6 +258,10 @@ struct Shared {
     wake: AtomicU32,
     t0: Instant,
     open_paths: Mutex<HashSet<CString>>,
+    /// Paths currently being prepared on a background opener thread.
+    opening_paths: Mutex<HashSet<CString>>,
+    /// Per-path exponential backoff and last logged error for failed opens.
+    open_backoff: Mutex<HashMap<CString, OpenBackoff>>,
     /// HID device paths seen on the bus during the latest rescan (used to detect disconnects while idle).
     present_paths: Mutex<HashSet<CString>>,
     stats: Mutex<HashMap<CString, DeviceStatus>>,
@@ -163,6 +360,7 @@ fn main() -> Result<()> {
         env!("CARGO_PKG_VERSION"),
         if elevated { "elevated" } else { "not elevated" }
     ));
+    signal::install();
     match hardened {
         Some(Err(e)) => log::line(&format!("redirection-trust mitigation unavailable: {e}")),
         Some(Ok(())) => log::line("elevated: junctions made by non-administrators are not followed"),
@@ -206,12 +404,15 @@ fn main() -> Result<()> {
         config: RwLock::new(Arc::new(config)),
         generation: AtomicU32::new(0),
         desk_generation: AtomicU32::new(0),
+        registry_dirty: AtomicBool::new(false),
         unknown: Mutex::new(Vec::new()),
         conflicts: Mutex::new(Vec::new()),
         level: AtomicU32::new(1.0f32.to_bits()),
         wake: AtomicU32::new(0),
         t0: Instant::now(),
         open_paths: Mutex::new(HashSet::new()),
+        opening_paths: Mutex::new(HashSet::new()),
+        open_backoff: Mutex::new(HashMap::new()),
         present_paths: Mutex::new(HashSet::new()),
         stats: Mutex::new(HashMap::new()),
         registry,
@@ -222,51 +423,68 @@ fn main() -> Result<()> {
     });
     openrgb_live::spawn(shared.clone());
     let mut listeners = inputs::Listeners::default();
+    let mut last_listeners_active = true;
     {
         let cfg = shared.config();
         shared.rearrange(&defs);
-        listeners.sync(&cfg, &shared.inputs, &shared.registry, shared.t0);
+        listeners.sync(&cfg, &shared.inputs, &shared.registry, shared.t0, last_listeners_active);
     }
     let mut connected = shared.registry.connected_ids();
     let mut openrgb_gen = shared.openrgb.generation();
     let mut logged_unknown: HashSet<u16> = HashSet::new();
     let mut seen_conflicts = conflicts::Seen::default();
+    let mut discover_failing = false;
 
     let mut api = HidApi::new()?;
     let mut cfg_mtime = mtime(&Config::path());
+    let mut last_cfg_poll = Instant::now();
+    let mut reload_log = ReloadLogCoalescer::new(RELOAD_COALESCE);
     // None: scan right away
     let mut last_scan: Option<Instant> = None;
     let mut last_status = Instant::now();
-    let mut last_display = DisplayState::On;
+    let mut display_filter = DisplayFilter::new(DisplayState::On, DISPLAY_OFF_DEBOUNCE, display::system_wakes());
     let started = unix_now();
     let mut prev = Instant::now();
     let mut selfstat = selfstat::SelfStat::new();
 
     loop {
+        if let Some(sig) = signal::take() {
+            log::line(&format!("stop uncoild ({sig})"));
+            drop(listeners);
+            return Ok(());
+        }
         let now = Instant::now();
         let dt = now.duration_since(prev).as_secs_f32();
         prev = now;
 
-        // hot-reload config
-        let m = mtime(&Config::path());
-        if m != cfg_mtime {
-            cfg_mtime = m;
-            // a broken file keeps what is running (logged once per change of the file)
-            match Config::reload() {
-                Ok(cfg) => {
-                    let prev = shared.config();
-                    let runtime_changed = !prev.runtime_eq(&cfg);
-                    let cfg = Arc::new(cfg);
-                    *shared.config.write().unwrap() = cfg.clone();
-                    if runtime_changed {
-                        shared.rearrange(&defs);
-                        listeners.sync(&cfg, &shared.inputs, &shared.registry, shared.t0);
-                        shared.generation.fetch_add(1, Ordering::Relaxed);
-                        log::line("config reloaded");
+        // hot-reload config (polled at CONFIG_POLL instead of every 33 ms frame tick)
+        if now.duration_since(last_cfg_poll) >= CONFIG_POLL {
+            last_cfg_poll = now;
+            let m = mtime(&Config::path());
+            if m != cfg_mtime {
+                cfg_mtime = m;
+                // a broken file keeps what is running (logged once per change of the file)
+                match Config::reload() {
+                    Ok(cfg) => {
+                        let prev = shared.config();
+                        let runtime_changed = !prev.runtime_eq(&cfg);
+                        let cfg = Arc::new(cfg);
+                        *shared.config.write().unwrap() = cfg.clone();
+                        if runtime_changed {
+                            shared.rearrange(&defs);
+                            listeners.sync(&cfg, &shared.inputs, &shared.registry, shared.t0, last_listeners_active);
+                            shared.generation.fetch_add(1, Ordering::Relaxed);
+                            if let Some(msg) = reload_log.on_reload(now) {
+                                log::line(&msg);
+                            }
+                        }
                     }
+                    Err(why) => log::line(&why),
                 }
-                Err(why) => log::line(&why),
             }
+        }
+        if let Some(msg) = reload_log.flush(now) {
+            log::line(&msg);
         }
         let cfg = shared.config();
 
@@ -280,13 +498,12 @@ fn main() -> Result<()> {
         }
 
         // display fade: off -> 0, dimmed -> dim_level, on -> 1
-        let ds = display::current();
-        if ds != last_display {
-            log::line(&format!("display {}", ds.as_str()));
-            if last_display == DisplayState::Off {
-                shared.wake.fetch_add(1, Ordering::Relaxed);
-            }
-            last_display = ds;
+        let (ds, transition, woke) = display_filter.update(display::current(), display::system_wakes(), now);
+        if let Some(state) = transition {
+            log::line(&format!("display {}", state.as_str()));
+        }
+        if woke {
+            shared.wake.fetch_add(1, Ordering::Relaxed);
         }
         let target = match ds {
             DisplayState::Off if cfg.display.off_when_display_off => 0.0,
@@ -296,36 +513,76 @@ fn main() -> Result<()> {
         let step = dt / cfg.display.fade_s.max(0.05);
         let lvl = shared.level();
         shared.set_level(if lvl < target { (lvl + step).min(target) } else { (lvl - step).max(target) });
+        let lighting_active = !(ds == DisplayState::Off && cfg.display.off_when_display_off && shared.level() <= 0.0);
+        if lighting_active != last_listeners_active {
+            last_listeners_active = lighting_active;
+            listeners.sync(&cfg, &shared.inputs, &shared.registry, shared.t0, lighting_active);
+        }
 
         // pick up new / replugged devices
         if last_scan.is_none_or(|t| now.duration_since(t) >= RESCAN) {
             last_scan = Some(now);
-            let skip = shared.open_paths.lock().unwrap().clone();
-            let candidates = transport::discover(&mut api, &defs, &skip);
-            let present: HashSet<CString> = api.device_list().map(|i| i.path().to_owned()).collect();
-            *shared.present_paths.lock().unwrap() = present;
-            for cand in candidates {
-                let name = cand.def.name.clone();
-                let pid = cand.endpoint.product_id;
-                match LiveDevice::open(&api, cand) {
-                    Ok(Some(dev)) => {
-                        log::line(&format!("opened {name} ({pid:04X}, {})", dev.endpoint.connection));
-                        spawn_renderer(shared.clone(), dev);
+            let mut skip = shared.open_paths.lock().unwrap().clone();
+            skip.extend(shared.opening_paths.lock().unwrap().iter().cloned());
+            match transport::discover(&mut api, &defs, &skip) {
+                Ok(candidates) => {
+                    discover_failing = false;
+                    let present: HashSet<CString> = api.device_list().map(|i| i.path().to_owned()).collect();
+                    shared.open_backoff.lock().unwrap().retain(|p, _| present.contains(p));
+                    *shared.present_paths.lock().unwrap() = present;
+                    for cand in candidates {
+                        let due =
+                            shared.open_backoff.lock().unwrap().get(&cand.path).is_none_or(|b| b.backoff.due(now));
+                        if !due {
+                            continue;
+                        }
+                        let path = cand.path.clone();
+                        let name = cand.def.name.clone();
+                        let pid = cand.endpoint.product_id;
+                        match LiveDevice::open_handle(&api, cand) {
+                            Ok(dev) => {
+                                shared.opening_paths.lock().unwrap().insert(path.clone());
+                                spawn_open_and_render(shared.clone(), dev);
+                            }
+                            Err(e) => {
+                                let msg = format!("{e:#}");
+                                let mut map = shared.open_backoff.lock().unwrap();
+                                let entry = map.entry(path).or_insert_with(|| OpenBackoff {
+                                    backoff: Backoff::new(OPEN_BACKOFF_INITIAL, OPEN_BACKOFF_MAX),
+                                    last_error: None,
+                                });
+                                entry.backoff.fail(now);
+                                if entry.last_error.as_deref() != Some(&msg) {
+                                    entry.last_error = Some(msg.clone());
+                                    log::line(&format!("open {name} ({pid:04X}) failed: {msg}"));
+                                }
+                            }
+                        }
                     }
-                    Ok(None) => {} // endpoint present, nobody answering (e.g. dongle while mouse is wired)
-                    Err(e) => log::line(&format!("open {name} ({pid:04X}) failed: {e:#}")),
+                    let unknown = transport::unknown_devices(&api, &defs);
+                    for u in &unknown {
+                        if logged_unknown.insert(u.product_id) {
+                            match transport::unknown_product_name(&api, u.product_id) {
+                                Some(product) => log::line(&format!(
+                                    "Razer device {:04X} \"{product}\" (interfaces {:?}) has no device definition",
+                                    u.product_id, u.interfaces
+                                )),
+                                None => log::line(&format!(
+                                    "Razer device {:04X} (interfaces {:?}) has no device definition",
+                                    u.product_id, u.interfaces
+                                )),
+                            }
+                        }
+                    }
+                    *shared.unknown.lock().unwrap() = unknown;
+                }
+                Err(e) => {
+                    if !discover_failing {
+                        discover_failing = true;
+                        log::line(&format!("HID rescan failed ({e:#}); keeping current device list"));
+                    }
                 }
             }
-            let unknown = transport::unknown_devices(&api, &defs);
-            for u in &unknown {
-                if logged_unknown.insert(u.product_id) {
-                    log::line(&format!(
-                        "Razer device {:04X} (interfaces {:?}) has no device definition",
-                        u.product_id, u.interfaces
-                    ));
-                }
-            }
-            *shared.unknown.lock().unwrap() = unknown;
             // other programs driving the same devices (uncoil's own OpenRGB server does not count)
             let ours = shared.status.lock().unwrap().openrgb.ours;
             let found = conflicts::scan(ours);
@@ -333,7 +590,10 @@ fn main() -> Result<()> {
                 log::line(&l);
             }
             *shared.conflicts.lock().unwrap() = found;
-            // connected devices with a layout join the desk; ones that left free their spot
+        }
+
+        // connected devices with a layout join the desk; ones that left free their spot
+        if shared.registry_dirty.swap(false, Ordering::Relaxed) {
             let now_connected = shared.registry.connected_ids();
             if now_connected != connected {
                 connected = now_connected;
@@ -352,34 +612,71 @@ fn main() -> Result<()> {
     }
 }
 
-/// One thread per device: render the shared effect at the configured fps, and run control-pipe commands
-/// for this device between frames.
-fn spawn_renderer(shared: Arc<Shared>, mut dev: LiveDevice) {
+/// Prepare a newly opened HID handle on a background thread (so slow USB timeouts never stall the main loop),
+/// then render the shared effect at the configured fps and run control-pipe commands between frames.
+fn spawn_open_and_render(shared: Arc<Shared>, mut dev: LiveDevice) {
     let path = dev.path.clone();
-    shared.open_paths.lock().unwrap().insert(path.clone());
-    let hw_state = Arc::new(Mutex::new(None::<HwEffect>));
-    // read-only check results for this connection; dropped (and forgotten) when the device goes away
-    let mut checks = checks::Checks::new(&dev.def);
-    let (jobs, registration) = shared.registry.register(
-        dev.def.clone(),
-        dev.endpoint.product_id,
-        dev.endpoint.connection.clone(),
-        hw_state.clone(),
-        checks.mirror(),
-    );
+    let thread_name = dev.def.id.clone();
     thread::Builder::new()
-        .name(dev.def.id.clone())
+        .name(thread_name)
         .spawn(move || {
-            let _registration = registration;
+            let mut opening = OpeningGuard { shared: shared.clone(), path: path.clone(), active: true };
+            match dev.prepare() {
+                Ok(uncoil_core::proto::Status::Ok) => {
+                    shared.open_backoff.lock().unwrap().remove(&path);
+                    // Insert into open_paths before dropping opening_paths so discover() never sees a gap.
+                    shared.open_paths.lock().unwrap().insert(path.clone());
+                    opening.release();
+                    log::line(&format!(
+                        "opened {} ({:04X}, {})",
+                        dev.def.name, dev.endpoint.product_id, dev.endpoint.connection
+                    ));
+                }
+                Ok(_) => {
+                    // Endpoint present, nobody answering (e.g. dongle while mouse is asleep or wired).
+                    shared.open_backoff.lock().unwrap().remove(&path);
+                    return;
+                }
+                Err(e) => {
+                    let msg = format!("{e:#}");
+                    let mut map = shared.open_backoff.lock().unwrap();
+                    let entry = map.entry(path.clone()).or_insert_with(|| OpenBackoff {
+                        backoff: Backoff::new(OPEN_BACKOFF_INITIAL, OPEN_BACKOFF_MAX),
+                        last_error: None,
+                    });
+                    entry.backoff.fail(Instant::now());
+                    if entry.last_error.as_deref() != Some(&msg) {
+                        entry.last_error = Some(msg.clone());
+                        log::line(&format!("open {} ({:04X}) failed: {msg}", dev.def.name, dev.endpoint.product_id));
+                    }
+                    return;
+                }
+            }
+
+            let hw_state = Arc::new(Mutex::new(None::<HwEffect>));
+            // read-only check results for this connection; dropped (and forgotten) when the device goes away
+            let mut checks = checks::Checks::new(&dev.def);
+            let (jobs, registration) = shared.registry.register(
+                dev.def.clone(),
+                dev.endpoint.product_id,
+                dev.endpoint.connection.clone(),
+                hw_state.clone(),
+                checks.mirror(),
+            );
+            shared.registry_dirty.store(true, Ordering::Relaxed);
             // a firmware effect replaces streamed frames until the config changes or `effect.software`
             let mut hw: Option<HwEffect> = None;
             let mut hw_dark = false;
             // following the display with the firmware effect failed (logged once until it works again)
             let mut hw_failing = false;
-            // prepare again (after a wake, or when a firmware effect ends): tried every tick until the device
-            // answers ok, since a busy lock or a busy device only delays it; the first failure is logged
+            // prepare again (after a wake, or when a firmware effect ends): retried with backoff until the device
+            // answers ok, since a sleeping wireless mouse or busy lock only delays it; the first failure is logged
             let mut needs_prepare = false;
             let mut prepare_failing = false;
+            let mut prepare_backoff = Backoff::new(PREPARE_BACKOFF_INITIAL, PREPARE_BACKOFF_MAX);
+            let mut consecutive_prepare_io_errors = 0u32;
+            let mut consecutive_frame_errors = 0u32;
+            let mut frame_retry_after: Option<Instant> = None;
             let mut last_ping = Instant::now();
             let mut jobs_open = true;
             let mut gen = u32::MAX;
@@ -389,6 +686,7 @@ fn spawn_renderer(shared: Arc<Shared>, mut dev: LiveDevice) {
             let def = dev.def.clone();
             // feature-only devices (no lighting) are only served commands, never frames
             let streams = def.streams_frames();
+            let min_frame_interval = dev.min_frame_interval();
             let names: Vec<Vec<String>> = def.matrix.as_ref().map(|m| m.names.clone()).unwrap_or_default();
             let (rows, cols) = def.matrix.as_ref().map_or((0, 0), |m| (m.rows, m.cols));
             let mut next_frame: Vec<[u8; 3]> = Vec::with_capacity(rows * cols);
@@ -417,6 +715,8 @@ fn spawn_renderer(shared: Arc<Shared>, mut dev: LiveDevice) {
                         *hw_state.lock().unwrap() = None;
                         hw_dark = false;
                         needs_prepare = true;
+                        prepare_backoff.reset();
+                        consecutive_prepare_io_errors = 0;
                         deduper.invalidate();
                     }
                 }
@@ -431,23 +731,49 @@ fn spawn_renderer(shared: Arc<Shared>, mut dev: LiveDevice) {
                         }
                         None => {
                             needs_prepare = true;
+                            prepare_backoff.reset();
+                            consecutive_prepare_io_errors = 0;
                             deduper.invalidate();
                         }
                     }
                 }
-                if needs_prepare && hw.is_none() {
-                    let res = dev.prepare();
-                    if matches!(res, Ok(uncoil_core::proto::Status::Ok)) {
-                        needs_prepare = false;
-                        prepare_failing = false;
-                        deduper.invalidate();
-                    } else if !prepare_failing {
-                        prepare_failing = true;
-                        let why = match res {
-                            Ok(st) => format!("the device answered {st:?}"),
-                            Err(e) => format!("{e:#}"),
-                        };
-                        log::line(&format!("re-prepare {} failed ({why}); trying again", dev.def.name));
+                if needs_prepare && hw.is_none() && prepare_backoff.due(start) {
+                    match dev.prepare() {
+                        Ok(uncoil_core::proto::Status::Ok) => {
+                            needs_prepare = false;
+                            prepare_failing = false;
+                            consecutive_prepare_io_errors = 0;
+                            prepare_backoff.reset();
+                            deduper.invalidate();
+                        }
+                        Ok(st) => {
+                            consecutive_prepare_io_errors = 0;
+                            prepare_backoff.fail(Instant::now());
+                            if !prepare_failing {
+                                prepare_failing = true;
+                                log::line(&format!(
+                                    "re-prepare {} failed (the device answered {st:?}); trying again",
+                                    dev.def.name
+                                ));
+                            }
+                        }
+                        Err(e) => {
+                            let still_present = shared.present_paths.lock().unwrap().contains(&dev.path);
+                            if !transport::is_transient_io_error(&e)
+                                || !still_present
+                                || consecutive_prepare_io_errors + 1 >= MAX_TRANSIENT_FRAME_ERRORS
+                            {
+                                log::line(&format!("lost {} ({e:#})", dev.def.name));
+                                break;
+                            }
+                            consecutive_prepare_io_errors += 1;
+                            dev.errors += 1;
+                            prepare_backoff.fail(Instant::now());
+                            if !prepare_failing {
+                                prepare_failing = true;
+                                log::line(&format!("re-prepare {} failed ({e:#}); trying again", dev.def.name));
+                            }
+                        }
                     }
                 }
                 let level = shared.level();
@@ -487,29 +813,47 @@ fn spawn_renderer(shared: Arc<Shared>, mut dev: LiveDevice) {
                             Err(_) => {}
                         }
                     }
-                } else if streams && (!dark || dark_frames < 3) {
+                } else if streams && !needs_prepare && (!dark || dark_frames < 3) {
                     // once faded out, send a few black frames and then idle (the device holds the frame); only
                     // frames that went out count, so a skipped one (lock busy) does not leave the lights on.
                     // When awake, skip frames identical to the last confirmed one so static effects stop
                     // sending HID feature reports.
-                    let t = shared.t0.elapsed().as_secs_f32();
-                    let presses = if cfg.effect.uses_keys() { shared.inputs.presses(t) } else { Vec::new() };
-                    let desk = shared.inputs.desk();
-                    let inputs = desk.inputs(&presses, shared.inputs.audio());
-                    let frame = cfg.effect.at_with(t, cfg.saturation, cfg.brightness * level, &inputs);
-                    render_matrix_into(rows, cols, &positions, &names, &def.id, &frame, &mut next_frame);
-                    if deduper.should_send(&next_frame, dark) {
-                        match dev.send_frame(|r, c| next_frame[r * cols + c]) {
-                            Ok(sent) => {
-                                if sent {
-                                    deduper.record(&next_frame);
+                    if frame_retry_after.is_none_or(|t| start >= t) {
+                        let t = shared.t0.elapsed().as_secs_f32();
+                        let presses = if cfg.effect.uses_keys() { shared.inputs.presses(t) } else { Vec::new() };
+                        let desk = shared.inputs.desk();
+                        let inputs = desk.inputs(&presses, shared.inputs.audio());
+                        let frame = cfg.effect.at_with(t, cfg.saturation, cfg.brightness * level, &inputs);
+                        render_matrix_into(rows, cols, &positions, &names, &def.id, &frame, &mut next_frame);
+                        if deduper.should_send(&next_frame, dark) {
+                            match dev.send_frame(|r, c| next_frame[r * cols + c]) {
+                                Ok(sent) => {
+                                    if sent {
+                                        deduper.record(&next_frame);
+                                        consecutive_frame_errors = 0;
+                                        frame_retry_after = None;
+                                    }
+                                    frames += sent as u32;
+                                    dark_frames += (dark && sent) as u32;
                                 }
-                                frames += sent as u32;
-                                dark_frames += (dark && sent) as u32;
-                            }
-                            Err(e) => {
-                                log::line(&format!("lost {} ({e:#})", dev.def.name));
-                                break;
+                                Err(e) => {
+                                    let still_present = shared.present_paths.lock().unwrap().contains(&dev.path);
+                                    if transport::is_transient_io_error(&e)
+                                        && still_present
+                                        && consecutive_frame_errors + 1 < MAX_TRANSIENT_FRAME_ERRORS
+                                    {
+                                        consecutive_frame_errors += 1;
+                                        dev.errors += 1;
+                                        deduper.invalidate();
+                                        frame_retry_after = Some(
+                                            Instant::now()
+                                                + Duration::from_millis(250 * consecutive_frame_errors as u64),
+                                        );
+                                    } else {
+                                        log::line(&format!("lost {} ({e:#})", dev.def.name));
+                                        break;
+                                    }
+                                }
                             }
                         }
                     }
@@ -534,10 +878,10 @@ fn spawn_renderer(shared: Arc<Shared>, mut dev: LiveDevice) {
                     );
                 }
 
-                let target = if dark || hw.is_some() || !streams {
+                let target = if dark || hw.is_some() || !streams || needs_prepare {
                     Duration::from_millis(250)
                 } else {
-                    Duration::from_secs_f32(1.0 / cfg.fps.clamp(5, 60) as f32)
+                    Duration::from_secs_f32(1.0 / cfg.fps.clamp(5, 60) as f32).max(min_frame_interval)
                 };
                 // wait for the next frame, running any control commands for this device meanwhile. Look at the
                 // queue at least once even when the frame took longer than its slot (the BlackWidow's
@@ -579,6 +923,8 @@ fn spawn_renderer(shared: Arc<Shared>, mut dev: LiveDevice) {
                     }
                 }
             }
+            drop(registration);
+            shared.registry_dirty.store(true, Ordering::Relaxed);
             shared.stats.lock().unwrap().remove(&path);
             shared.open_paths.lock().unwrap().remove(&path);
         })
@@ -758,5 +1104,59 @@ mod tests {
         let f2 = blue.at_with(0.0, 1.0, 1.0, &inputs);
         render_matrix_into(2, 2, &positions, &names, "dev", &f2, &mut out);
         assert_eq!(out, vec![[0, 0, 255], [0, 0, 0], [0, 0, 0], [0, 0, 255]]);
+    }
+
+    #[test]
+    fn display_filter_debounces_glitches_and_reports_system_wakes() {
+        let t0 = Instant::now();
+        let mut f = DisplayFilter::new(DisplayState::On, Duration::from_secs(3), 0);
+        // 2 s blip to Off does not transition or trigger a wake.
+        assert_eq!(f.update(DisplayState::Off, 0, t0), (DisplayState::On, None, false));
+        assert_eq!(f.update(DisplayState::Off, 0, t0 + Duration::from_secs(2)), (DisplayState::On, None, false));
+        assert_eq!(f.update(DisplayState::On, 0, t0 + Duration::from_millis(2100)), (DisplayState::On, None, false));
+        // Sustained Off transitions once debounce elapses, and waking triggers immediately.
+        let t1 = t0 + Duration::from_secs(10);
+        assert_eq!(f.update(DisplayState::Off, 0, t1), (DisplayState::On, None, false));
+        assert_eq!(
+            f.update(DisplayState::Off, 0, t1 + Duration::from_secs(3)),
+            (DisplayState::Off, Some(DisplayState::Off), false)
+        );
+        assert_eq!(
+            f.update(DisplayState::On, 0, t1 + Duration::from_secs(4)),
+            (DisplayState::On, Some(DisplayState::On), true)
+        );
+        // Confirmed OS sleep/wake still wakes even if raw stayed On across polls.
+        assert_eq!(f.update(DisplayState::On, 1, t1 + Duration::from_secs(5)), (DisplayState::On, None, true));
+    }
+
+    #[test]
+    fn backoff_doubles_caps_and_resets() {
+        let t0 = Instant::now();
+        let mut b = Backoff::new(Duration::from_secs(1), Duration::from_secs(3));
+        assert!(b.due(t0));
+        b.fail(t0);
+        assert!(!b.due(t0 + Duration::from_millis(999)));
+        assert!(b.due(t0 + Duration::from_secs(1)));
+        b.fail(t0 + Duration::from_secs(1));
+        assert!(!b.due(t0 + Duration::from_millis(2999)));
+        assert!(b.due(t0 + Duration::from_secs(3)));
+        b.fail(t0 + Duration::from_secs(3));
+        assert!(!b.due(t0 + Duration::from_millis(5999)));
+        assert!(b.due(t0 + Duration::from_secs(6)));
+        b.reset();
+        assert!(b.due(t0));
+    }
+
+    #[test]
+    fn reload_log_coalescer_batches_bursts() {
+        let t0 = Instant::now();
+        let mut c = ReloadLogCoalescer::new(Duration::from_secs(2));
+        assert_eq!(c.on_reload(t0).as_deref(), Some("config reloaded"));
+        assert_eq!(c.on_reload(t0 + Duration::from_millis(300)), None);
+        assert_eq!(c.on_reload(t0 + Duration::from_millis(900)), None);
+        assert_eq!(c.flush(t0 + Duration::from_millis(1500)), None);
+        assert_eq!(c.flush(t0 + Duration::from_secs(2)).as_deref(), Some("config reloaded (2 more)"));
+        assert_eq!(c.flush(t0 + Duration::from_secs(10)), None);
+        assert_eq!(c.on_reload(t0 + Duration::from_secs(10)).as_deref(), Some("config reloaded"));
     }
 }
