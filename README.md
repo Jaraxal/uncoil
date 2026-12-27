@@ -100,6 +100,9 @@ this capture).</sub>
 | Razer BlackWidow V4 Pro 75% (wired) | `1532:02B3` | per-key + 18 underglow LEDs | tested |
 | Razer Basilisk V3 Pro (wired / HyperSpeed dongle) | `1532:00AA` / `1532:00AB` | scroll wheel, logo, 11-LED underglow | tested |
 | Razer Goliathus Chroma Extended | `1532:0C02` | 1 zone | tested |
+| Razer Naga V3 Pro (wired / HyperSpeed dongle) | `1532:00E7` / `1532:00E8` | scroll wheel, logo, numpad | lighting and read-only checks tested on both; scroll mode saved and restored via dongle |
+| Razer Huntsman V3 Pro Low-profile Tenkeyless 8KHz (wired) | `1532:02E6` | per-key | lighting and read-only checks tested; LED column alignment unverified |
+| Razer Leviathan V2 X (wired) | `1532:054A` | 14 underglow LEDs | lighting and read-only checks tested |
 
 ### Experimental
 
