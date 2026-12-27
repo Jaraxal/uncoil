@@ -7,6 +7,16 @@ may change config and device-file formats; such changes are called out under **C
 
 ## [Unreleased]
 
+### Performance
+
+- **Less background work.** The daemon listed every HID device on the PC every 5 seconds, which held up the
+  display fade for about half a second each time on the maintainer's PC. It now lists them when Windows says
+  a device was plugged in or removed, after the display wakes, and once a minute as a fallback. It looks for
+  conflicting programs every 30 seconds instead of 5, and at `config.json` 10 times a second instead of 30.
+- **Lighting that isn't moving is no longer resent.** A static color, or effects that are off, were sent at
+  the full frame rate. A frame the device already shows is now repeated once a second, so `uncoil status`
+  shows about 1 fps for it.
+
 ### Added
 
 - **macOS port.** `uncoild`, `uncoil` and the desktop app now build and run on macOS (macOS 11+; Audio meter
@@ -66,6 +76,13 @@ may change config and device-file formats; such changes are called out under **C
 
 ### Fixed
 
+- **A device that missed the switch to custom frames is prepared again.** Preparing a device sends the
+  custom-frame effect once, but its answer was never checked, and the one reply it read came 2 ms after the
+  request, when the device may still show the previous command's "ok". A lost or busy effect left the device
+  on its onboard lighting while frames streamed to it, until the next wake or config edit. Preparing now waits
+  for the device's answer to that command (a few short reads, about 10 ms wired) and, when it was not
+  processed (new, busy, no answer), tries again once a second. A device that refuses the effect still opens,
+  as before. Not seen failing on the maintainer's PC; found in review.
 - **Live OpenRGB no longer runs beside a second OpenRGB.** OpenRGB's own Windows service runs in session 0,
   where the task's "close OpenRGB in this session" never reached it, so uncoil started a second server on the
   same port and could end up driving the service's, which had every detector on (the iCUE Link hub left to
@@ -77,6 +94,11 @@ may change config and device-file formats; such changes are called out under **C
   `headset` devices.
 - **iCUE starting after uncoil** now makes live mode let go of the RAM within a few seconds; it was checked
   only when the daemon connected to OpenRGB, so RAM could be written by both.
+- **Firmware effects come back after sleep.** If a device was not ready when the display woke, its firmware
+  effect was tried once and then given up; it is now tried until the device takes it.
+- **Clearer log.** A crash is written to `uncoild.log` before the daemon stops, a device that can't be opened
+  is logged once instead of every 5 seconds, and a damaged byte no longer stops the log from being trimmed.
+- **Control pipe:** a connection that could not get a thread no longer uses up one of the 8 client slots.
 
 ### Changed
 
