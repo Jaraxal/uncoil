@@ -70,8 +70,8 @@ fn kind_rank(k: Kind) -> u8 {
 }
 
 /// The devices the desk shows, in desk order (keyboards, mice, mats, the rest; file order within a kind):
-/// every supported device with a layout, every device the config places, and every connected device with a
-/// layout. Devices without a matrix and layout never appear.
+/// the three reference devices, live OpenRGB devices, configured devices, and connected devices with a layout.
+/// Devices without a matrix and layout never appear.
 pub fn desk_devices<'a>(
     defs: impl IntoIterator<Item = &'a DeviceDef>,
     configured: &HashMap<String, Placement>,
@@ -80,7 +80,14 @@ pub fn desk_devices<'a>(
     let mut v: Vec<&DeviceDef> = defs
         .into_iter()
         .filter(|d| d.lit().is_some())
-        .filter(|d| !d.is_experimental() || configured.contains_key(&d.id) || connected(&d.id))
+        .filter(|d| {
+            matches!(
+                d.id.as_str(),
+                "razer-blackwidow-v4-pro-75" | "razer-basilisk-v3-pro" | "razer-goliathus-chroma-extended"
+            ) || is_external(&d.id)
+                || configured.contains_key(&d.id)
+                || connected(&d.id)
+        })
         .collect();
     v.sort_by_key(|d| kind_rank(d.kind));
     v
@@ -525,7 +532,7 @@ mod tests {
         assert_eq!(
             desk.iter().map(|(d, _, _)| d.id.as_str()).collect::<Vec<_>>(),
             ["razer-blackwidow-v4-pro-75", "razer-basilisk-v3-pro", "razer-goliathus-chroma-extended"],
-            "the default desk is the three supported devices, keyboard first"
+            "the default desk is the three reference devices, keyboard first"
         );
         for (d, at, _) in &desk {
             assert_eq!(*at, default_placement(d), "{}", d.id);
