@@ -1,8 +1,8 @@
 //! Lightweight Swatch Book primitives with hairline seams, warm neutrals, and AccessKit roles.
 
 use gpui::{
-    AnyElement, Div, ElementId, FocusHandle, FontWeight, KeyDownEvent, ParentElement, Role, SharedString, Stateful,
-    Styled, Toggled, div, prelude::*, px,
+    AnyElement, Bounds, Div, ElementId, FocusHandle, FontWeight, Hsla, KeyDownEvent, MouseButton, MouseDownEvent,
+    MouseMoveEvent, ParentElement, Pixels, Role, SharedString, Stateful, Styled, Toggled, canvas, div, prelude::*, px,
 };
 
 use crate::theme::{RADIUS_LG, RADIUS_MD, RADIUS_SM, SwatchTheme};
@@ -286,6 +286,8 @@ pub fn toggle_switch(
         .aria_toggled(if checked { Toggled::True } else { Toggled::False })
         .focusable()
         .tab_stop(!disabled)
+        .w_full()
+        .min_w(px(0.0))
         .flex()
         .items_start()
         .justify_between()
@@ -299,11 +301,13 @@ pub fn toggle_switch(
                 .flex_col()
                 .gap(px(3.0))
                 .flex_1()
+                .min_w(px(0.0))
                 .child(div().text_size(px(13.0)).font_weight(FontWeight::MEDIUM).text_color(theme.ink).child(label))
                 .when_some(hint, |s, h| s.child(hint_text(h, theme))),
         )
         .child(
             div()
+                .flex_shrink_0()
                 .w(px(38.0))
                 .h(px(22.0))
                 .p(px(2.0))
@@ -333,6 +337,24 @@ pub fn slider_row(
     theme: &SwatchTheme,
     on_change: impl Fn(f32, &mut gpui::Window, &mut gpui::App) + 'static,
 ) -> Div {
+    slider_row_colored(id, label, value_text, min, max, step, value, ends, disabled, None, theme, on_change)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn slider_row_colored(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    value_text: impl Into<SharedString>,
+    min: f32,
+    max: f32,
+    step: f32,
+    value: f32,
+    ends: Option<(&'static str, &'static str)>,
+    disabled: bool,
+    fill_color: Option<Hsla>,
+    theme: &SwatchTheme,
+    on_change: impl Fn(f32, &mut gpui::Window, &mut gpui::App) + 'static,
+) -> Div {
     let label: SharedString = label.into();
     let value_text: SharedString = value_text.into();
     let span = (max - min).max(1e-5);
@@ -341,7 +363,9 @@ pub fn slider_row(
     let cb = std::rc::Rc::new(on_change);
     let cb_minus = cb.clone();
     let cb_plus = cb.clone();
-    let cb_key = cb;
+    let cb_key = cb.clone();
+    let cb_down = cb.clone();
+    let cb_move = cb;
     let step_safe = step.max(1e-4);
     let snap = move |v: f32| -> f32 {
         let clamped = v.clamp(min, max);
@@ -351,6 +375,11 @@ pub fn slider_row(
     let elem_id: ElementId = id.into();
     let dec_id: SharedString = format!("{elem_id}-dec").into();
     let inc_id: SharedString = format!("{elem_id}-inc").into();
+    let bar_fill = fill_color.unwrap_or(theme.ink);
+    let track_bounds = std::rc::Rc::new(std::cell::RefCell::new(Bounds::<Pixels>::default()));
+    let tb_paint = track_bounds.clone();
+    let tb_down = track_bounds.clone();
+    let tb_move = track_bounds;
 
     div()
         .flex()
@@ -358,9 +387,23 @@ pub fn slider_row(
         .gap(px(6.0))
         .when(disabled, |s| s.opacity(0.42))
         .child(
-            div().flex().items_center().justify_between().child(field_label(label.clone(), theme)).child(
-                div().text_size(px(12.0)).font_weight(FontWeight::MEDIUM).text_color(theme.ink_2).child(value_text),
-            ),
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .when_some(fill_color, |s, col| {
+                            s.child(div().w(px(10.0)).h(px(10.0)).flex_shrink_0().rounded_full().bg(col))
+                        })
+                        .child(field_label(label.clone(), theme)),
+                )
+                .child(
+                    div().text_size(px(12.0)).font_weight(FontWeight::MEDIUM).text_color(theme.ink_2).child(value_text),
+                ),
         )
         .child(
             div()
@@ -374,6 +417,7 @@ pub fn slider_row(
                         .aria_label(format!("Decrease {label}"))
                         .w(px(22.0))
                         .h(px(22.0))
+                        .flex_shrink_0()
                         .flex()
                         .items_center()
                         .justify_center()
@@ -400,6 +444,7 @@ pub fn slider_row(
                         .focusable()
                         .tab_stop(!disabled)
                         .flex_1()
+                        .min_w(px(0.0))
                         .h(px(20.0))
                         .flex()
                         .items_center()
@@ -419,7 +464,37 @@ pub fn slider_row(
                                     cb_key(n, window, cx);
                                 }
                             })
+                            .on_mouse_down(MouseButton::Left, move |ev: &MouseDownEvent, window, cx| {
+                                let b = *tb_down.borrow();
+                                let w = f32::from(b.size.width);
+                                if w > 1.0 {
+                                    let t = (f32::from(ev.position.x - b.origin.x) / w).clamp(0.0, 1.0);
+                                    cx.stop_propagation();
+                                    cb_down(snap(min + t * span), window, cx);
+                                }
+                            })
+                            .on_mouse_move(move |ev: &MouseMoveEvent, window, cx| {
+                                if ev.pressed_button == Some(MouseButton::Left) {
+                                    let b = *tb_move.borrow();
+                                    let w = f32::from(b.size.width);
+                                    if w > 1.0 {
+                                        let t = (f32::from(ev.position.x - b.origin.x) / w).clamp(0.0, 1.0);
+                                        cb_move(snap(min + t * span), window, cx);
+                                    }
+                                }
+                            })
                         })
+                        .child(
+                            div().absolute().inset_0().child(
+                                canvas(
+                                    move |bounds: Bounds<Pixels>, _w, _cx| {
+                                        *tb_paint.borrow_mut() = bounds;
+                                    },
+                                    |_bounds, _, _w, _cx| {},
+                                )
+                                .size_full(),
+                            ),
+                        )
                         .child(
                             div()
                                 .w_full()
@@ -427,7 +502,7 @@ pub fn slider_row(
                                 .rounded_full()
                                 .bg(theme.surface_3)
                                 .overflow_hidden()
-                                .child(div().h_full().w(gpui::relative(frac)).rounded_full().bg(theme.ink)),
+                                .child(div().h_full().w(gpui::relative(frac)).rounded_full().bg(bar_fill)),
                         ),
                 )
                 .child(
@@ -437,6 +512,7 @@ pub fn slider_row(
                         .aria_label(format!("Increase {label}"))
                         .w(px(22.0))
                         .h(px(22.0))
+                        .flex_shrink_0()
                         .flex()
                         .items_center()
                         .justify_center()

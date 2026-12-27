@@ -734,6 +734,7 @@ impl AppShell {
         let mut vp = self.viewport.borrow_mut();
         match &action {
             StudioAction::AddLayer
+            | StudioAction::AddLayerKind(_, _)
             | StudioAction::DuplicateLayer(_)
             | StudioAction::MoveUp(_)
             | StudioAction::MoveDown(_)

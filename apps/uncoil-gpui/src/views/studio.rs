@@ -14,6 +14,7 @@ use crate::art::catalog::{
 };
 use crate::battery::short_name;
 use crate::canvas::desk_preview::{DeskViewport, SelectionTool, apply_arrange_move, apply_marquee_lights};
+use crate::canvas::effect_swatch::mini_effect_swatch;
 use crate::components::effect_settings::effect_settings_panel;
 use crate::components::primitives::{
     PersistenceScope, field_label, hint_text, page_title, primary_button, quiet_button, scope_badge, section_card,
@@ -27,17 +28,22 @@ pub struct StudioViewState {
     pub selected: usize,
     pub solo: bool,
     pub tool: SelectionTool,
+    pub adding: bool,
+    pub selected_color_slot: usize,
 }
 
 impl Default for StudioViewState {
     fn default() -> Self {
-        Self { selected: 0, solo: false, tool: SelectionTool::Brush }
+        Self { selected: 0, solo: false, tool: SelectionTool::Brush, adding: false, selected_color_slot: 0 }
     }
 }
 
 pub enum StudioAction {
     SelectLayer(usize),
+    ToggleAddPicker,
     AddLayer,
+    AddLayerKind(&'static str, bool),
+    SelectColorSlot(usize),
     DuplicateLayer(usize),
     MoveUp(usize),
     MoveDown(usize),
@@ -76,6 +82,15 @@ pub fn apply_studio_action(
     match action {
         StudioAction::SelectLayer(idx) => {
             state.selected = idx;
+            state.selected_color_slot = 0;
+            false
+        }
+        StudioAction::ToggleAddPicker => {
+            state.adding = !state.adding;
+            false
+        }
+        StudioAction::SelectColorSlot(slot) => {
+            state.selected_color_slot = slot;
             false
         }
         StudioAction::SetTool(tool) => {
@@ -102,6 +117,29 @@ pub fn apply_studio_action(
                     mask: Mask::Lights { lights: Vec::new() },
                 });
                 state.selected = layers.len() - 1;
+                state.selected_color_slot = 0;
+            }
+            true
+        }
+        StudioAction::AddLayerKind(kind, painted) => {
+            record(None);
+            ensure_studio(config);
+            if let Effect::Studio { layers } = &mut config.effect
+                && layers.len() < MAX_STUDIO_LAYERS
+            {
+                let label = EFFECT_CATALOG.iter().find(|m| m.kind == kind).map(|m| m.label).unwrap_or("Layer");
+                layers.push(StudioLayer {
+                    name: if painted { "Painted lights".into() } else { label.into() },
+                    enabled: true,
+                    opacity: 1.0,
+                    effect: default_effect(kind).unwrap_or(Effect::Off),
+                    mask: if painted { Mask::Lights { lights: Vec::new() } } else { Mask::All },
+                });
+                state.selected = layers.len() - 1;
+                state.adding = false;
+                state.selected_color_slot = 0;
+            } else {
+                state.adding = false;
             }
             true
         }
@@ -117,6 +155,7 @@ pub fn apply_studio_action(
                 let insert_at = idx + 1;
                 layers.insert(insert_at, copy);
                 state.selected = insert_at;
+                state.selected_color_slot = 0;
             }
             true
         }
@@ -155,6 +194,7 @@ pub fn apply_studio_action(
                 record(None);
                 layers.remove(idx);
                 state.selected = state.selected.min(layers.len().saturating_sub(1));
+                state.selected_color_slot = 0;
                 return true;
             }
             false
@@ -255,6 +295,7 @@ pub fn apply_studio_action(
                 && let Some(l) = layers.get_mut(state.selected)
             {
                 record(None);
+                state.selected_color_slot = 0;
                 switch_effect_kind(&mut l.effect, kind);
                 return true;
             }
@@ -342,6 +383,11 @@ pub fn apply_studio_action(
             }
             LightingAction::SetAudioLevel(v) => {
                 viewport.audio_level = v.clamp(0.0, 1.0);
+                viewport.audio_manual = true;
+                false
+            }
+            LightingAction::ResetAudioAuto => {
+                viewport.audio_manual = false;
                 false
             }
             LightingAction::SimulateKeyPress(x, y) => {
@@ -402,6 +448,7 @@ pub fn render_studio_view(
 
     let a_undo = on_action.clone();
     let a_redo = on_action.clone();
+    let a_paint = on_action.clone();
     let a_add = on_action.clone();
     let header = div()
         .flex()
@@ -420,6 +467,7 @@ pub fn render_studio_view(
         .child(
             div()
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .gap(px(6.0))
                 .child(
@@ -435,10 +483,16 @@ pub fn render_studio_view(
                         .on_click(move |_, w, cx| a_redo(StudioAction::Redo, w, cx)),
                 )
                 .child(
+                    quiet_button("studio-paint-lights", "Paint lights", layers.len() >= MAX_STUDIO_LAYERS, theme)
+                        .h(px(30.0))
+                        .px(px(10.0))
+                        .on_click(move |_, w, cx| a_paint(StudioAction::AddLayerKind("static", true), w, cx)),
+                )
+                .child(
                     primary_button("studio-add", "Add layer", layers.len() >= MAX_STUDIO_LAYERS, theme)
                         .h(px(30.0))
                         .px(px(12.0))
-                        .on_click(move |_, w, cx| a_add(StudioAction::AddLayer, w, cx)),
+                        .on_click(move |_, w, cx| a_add(StudioAction::ToggleAddPicker, w, cx)),
                 ),
         );
 
@@ -530,11 +584,7 @@ pub fn render_studio_view(
                         .items_center()
                         .gap(px(10.0))
                         .when(!l.enabled, |s| s.opacity(0.45))
-                        .child(div().w(px(8.0)).h(px(20.0)).rounded(px(3.0)).bg(if l.enabled {
-                            theme.ink_2
-                        } else {
-                            theme.ink_4
-                        }))
+                        .child(mini_effect_swatch(l.effect.clone(), 34.0, 24.0))
                         .child(
                             div()
                                 .flex()
@@ -563,7 +613,10 @@ pub fn render_studio_view(
                             quiet_button(("layer-en", rev_i), if l.enabled { "Hide" } else { "Show" }, false, theme)
                                 .h(px(26.0))
                                 .px(px(8.0))
-                                .on_click(move |_, w, cx| a_en(StudioAction::ToggleEnabled(rev_i), w, cx)),
+                                .on_click(move |_, w, cx| {
+                                    cx.stop_propagation();
+                                    a_en(StudioAction::ToggleEnabled(rev_i), w, cx);
+                                }),
                         )
                         .child(
                             quiet_button(("layer-up", rev_i), "↑", rev_i + 1 >= layers.len(), theme)
@@ -571,7 +624,10 @@ pub fn render_studio_view(
                                 .h(px(26.0))
                                 .w(px(26.0))
                                 .px(px(0.0))
-                                .on_click(move |_, w, cx| a_up(StudioAction::MoveUp(rev_i), w, cx)),
+                                .on_click(move |_, w, cx| {
+                                    cx.stop_propagation();
+                                    a_up(StudioAction::MoveUp(rev_i), w, cx);
+                                }),
                         )
                         .child(
                             quiet_button(("layer-dn", rev_i), "↓", rev_i == 0, theme)
@@ -579,23 +635,83 @@ pub fn render_studio_view(
                                 .h(px(26.0))
                                 .w(px(26.0))
                                 .px(px(0.0))
-                                .on_click(move |_, w, cx| a_dn(StudioAction::MoveDown(rev_i), w, cx)),
+                                .on_click(move |_, w, cx| {
+                                    cx.stop_propagation();
+                                    a_dn(StudioAction::MoveDown(rev_i), w, cx);
+                                }),
                         )
                         .child(
                             quiet_button(("layer-dup", rev_i), "Duplicate", layers.len() >= MAX_STUDIO_LAYERS, theme)
                                 .h(px(26.0))
                                 .px(px(8.0))
-                                .on_click(move |_, w, cx| a_dup(StudioAction::DuplicateLayer(rev_i), w, cx)),
+                                .on_click(move |_, w, cx| {
+                                    cx.stop_propagation();
+                                    a_dup(StudioAction::DuplicateLayer(rev_i), w, cx);
+                                }),
                         )
                         .child(
                             quiet_button(("layer-del", rev_i), "Delete", layers.len() <= 1, theme)
                                 .h(px(26.0))
                                 .px(px(8.0))
-                                .on_click(move |_, w, cx| a_del(StudioAction::DeleteLayer(rev_i), w, cx)),
+                                .on_click(move |_, w, cx| {
+                                    cx.stop_propagation();
+                                    a_del(StudioAction::DeleteLayer(rev_i), w, cx);
+                                }),
                         ),
                 ),
         );
     }
+
+    let add_grid = if state.adding {
+        let mut grid = div()
+            .id("studio-add-grid")
+            .role(Role::Group)
+            .aria_label("Choose an effect to add as a layer")
+            .flex()
+            .flex_wrap()
+            .gap(px(6.0))
+            .p(px(10.0))
+            .rounded(px(RADIUS_MD))
+            .border_1()
+            .border_color(theme.seam)
+            .bg(theme.surface);
+        for (idx, meta) in EFFECT_CATALOG.iter().enumerate() {
+            let aa = on_action.clone();
+            let kind = meta.kind;
+            let surf2 = theme.surface_2;
+            let seam = theme.seam;
+            let select = theme.select;
+            let chip_fx = default_effect(kind).unwrap_or(Effect::Off);
+            grid = grid.child(
+                div()
+                    .id(("studio-add-card", idx))
+                    .role(Role::Button)
+                    .aria_label(format!("Add {} layer", meta.label))
+                    .focusable()
+                    .tab_stop(true)
+                    .h(px(36.0))
+                    .px(px(8.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .rounded(px(RADIUS_MD))
+                    .border_1()
+                    .border_color(seam)
+                    .bg(theme.raised)
+                    .text_size(px(12.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.ink)
+                    .hover(move |h| h.bg(surf2))
+                    .focus_visible(move |f| f.border_2().border_color(select))
+                    .on_click(move |_, w, cx| aa(StudioAction::AddLayerKind(kind, false), w, cx))
+                    .child(mini_effect_swatch(chip_fx, 34.0, 24.0))
+                    .child(meta.label),
+            );
+        }
+        Some(grid)
+    } else {
+        None
+    };
 
     let stage = div()
         .flex_1()
@@ -626,6 +742,7 @@ pub fn render_studio_view(
                 theme,
             ))
         })
+        .when_some(add_grid, |s, g| s.child(g))
         .child(stack);
 
     // Right inspector for selected layer
@@ -638,19 +755,50 @@ pub fn render_studio_view(
     let a_op = on_action.clone();
     let a_mk = on_action.clone();
     let a_fx = on_action.clone();
+    let a_slot = on_action.clone();
     let cur_fx_kind = kind_of(&selected.effect).unwrap_or_default();
 
-    let mut fx_chips = div().flex().flex_wrap().gap(px(4.0));
+    let mut fx_chips = div().w_full().min_w(px(0.0)).flex().flex_wrap().gap(px(4.0));
     for (idx, meta) in EFFECT_CATALOG.iter().enumerate() {
         let on = cur_fx_kind == meta.kind;
         let af = on_action.clone();
         let kind = meta.kind;
+        let chip_fx = if on { selected.effect.clone() } else { default_effect(kind).unwrap_or(Effect::Off) };
+        let surf2 = theme.surface_2;
+        let surf3 = theme.surface_3;
+        let seam2 = theme.seam_2;
+        let select = theme.select;
+        let ink = theme.ink;
+        let ink3 = theme.ink_3;
+        let ink4 = theme.ink_4;
         fx_chips = fx_chips.child(
-            quiet_button(("studio-fx-kind", idx), meta.label, false, theme)
+            div()
+                .id(("studio-fx-kind", idx))
+                .role(Role::Button)
+                .aria_label(meta.label)
+                .focusable()
+                .tab_stop(true)
                 .h(px(26.0))
-                .px(px(8.0))
-                .when(on, |s| s.border_color(theme.select).bg(theme.surface_2))
-                .on_click(move |_, w, cx| af(StudioAction::SetEffectKind(kind), w, cx)),
+                .px(px(7.0))
+                .max_w_full()
+                .min_w(px(0.0))
+                .overflow_hidden()
+                .flex()
+                .items_center()
+                .gap(px(5.0))
+                .rounded(px(RADIUS_MD))
+                .border_1()
+                .border_color(if on { select } else { seam2 })
+                .bg(if on { surf2 } else { SwatchTheme::transparent() })
+                .text_color(ink)
+                .text_size(px(12.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .hover(move |h| h.bg(surf2).border_color(ink4))
+                .active(move |a| a.bg(surf3).border_color(ink3))
+                .focus_visible(move |f| f.border_2().border_color(select))
+                .on_click(move |_, w, cx| af(StudioAction::SetEffectKind(kind), w, cx))
+                .child(mini_effect_swatch(chip_fx, 16.0, 12.0))
+                .child(div().min_w(px(0.0)).truncate().child(meta.label)),
         );
     }
 
@@ -720,9 +868,17 @@ pub fn render_studio_view(
         .when(cur_mask_kind == MaskKind::Devices, |s| s.child(device_checks))
         .child(field_label("Effect", theme))
         .child(fx_chips)
-        .child(effect_settings_panel(&selected.effect, theme, move |next, w, cx| {
-            a_fx(StudioAction::UpdateLayerEffect(next), w, cx);
-        }));
+        .child(effect_settings_panel(
+            &selected.effect,
+            state.selected_color_slot,
+            theme,
+            move |next, w, cx| {
+                a_fx(StudioAction::UpdateLayerEffect(next), w, cx);
+            },
+            move |slot, w, cx| {
+                a_slot(StudioAction::SelectColorSlot(slot), w, cx);
+            },
+        ));
 
     let body = if viewport_w < STACK_BREAKPOINT {
         div().flex().flex_col().gap(px(16.0)).child(stage).child(panel)
