@@ -33,11 +33,12 @@ use crate::tray::{default_effect, kind_of};
 pub struct LightingViewState {
     pub target: LightingTarget,
     pub hovered_effect: Option<&'static str>,
+    pub selected_color_slot: usize,
 }
 
 impl Default for LightingViewState {
     fn default() -> Self {
-        Self { target: LightingTarget::Desk, hovered_effect: None }
+        Self { target: LightingTarget::Desk, hovered_effect: None, selected_color_slot: 0 }
     }
 }
 
@@ -46,6 +47,7 @@ pub enum LightingAction {
     OpenStudio,
     HoverEffect(Option<&'static str>),
     SelectEffectKind(&'static str),
+    SelectColorSlot(usize),
     UpdateEffect(Effect, Option<&'static str>),
     DropZone(LightingTarget),
     SetBrightness(f32),
@@ -59,6 +61,7 @@ pub enum LightingAction {
     Fit,
     TriggerTypingBurst,
     SetAudioLevel(f32),
+    ResetAudioAuto,
     SetWheelCenter(Option<[f32; 2]>),
     PickLight(String, String, bool),
     MarqueeLights(Vec<(String, String)>, MarqueeMode),
@@ -112,6 +115,13 @@ pub fn render_desk_preview_box(
     let a_fit = on_action.clone();
     let a_type = on_action.clone();
     let a_aud = on_action.clone();
+    let a_aud_auto = on_action.clone();
+    let canvas_bg = theme.ground;
+    let display_audio = if !viewport.paused && !reduced_motion && !viewport.audio_manual {
+        crate::canvas::desk_preview::audio_at(viewport.sim_t)
+    } else {
+        viewport.audio_level
+    };
 
     let toolbar = div()
         .flex()
@@ -409,26 +419,41 @@ pub fn render_desk_preview_box(
                     vp_paint.borrow_mut().last_bounds = bounds;
                 },
                 move |bounds: Bounds<Pixels>, _, window: &mut Window, _cx| {
-                    paint_desk(bounds, &snap, window);
+                    paint_desk(bounds, &snap, canvas_bg, window);
                 },
             )
             .size_full(),
         );
 
     div().flex().flex_col().gap(px(8.0)).child(toolbar).child(preview_surface).when(uses_audio, |s| {
-        s.child(slider_row(
-            (id_prefix, 30usize),
-            "Simulated audio level",
-            format!("{:.0}%", (viewport.audio_level * 100.0).round()),
-            0.0,
-            1.0,
-            0.05,
-            viewport.audio_level,
-            Some(("Quiet", "Peak")),
-            false,
-            theme,
-            move |v, w, cx| a_aud(LightingAction::SetAudioLevel(v), w, cx),
-        ))
+        s.child(
+            div()
+                .flex()
+                .items_end()
+                .gap(px(8.0))
+                .child(div().flex_1().min_w(px(0.0)).child(slider_row(
+                    (id_prefix, 30usize),
+                    "Simulated audio level",
+                    format!("{:.0}%", (display_audio * 100.0).round()),
+                    0.0,
+                    1.0,
+                    0.05,
+                    display_audio,
+                    Some(("Quiet", "Peak")),
+                    false,
+                    theme,
+                    move |v, w, cx| a_aud(LightingAction::SetAudioLevel(v), w, cx),
+                )))
+                .when(viewport.audio_manual, |row| {
+                    row.child(
+                        quiet_button((id_prefix, 31usize), "Auto", false, theme)
+                            .h(px(28.0))
+                            .px(px(10.0))
+                            .flex_shrink_0()
+                            .on_click(move |_, w, cx| a_aud_auto(LightingAction::ResetAudioAuto, w, cx)),
+                    )
+                }),
+        )
     })
 }
 
@@ -444,19 +469,26 @@ pub fn apply_lighting_action(
     match action {
         LightingAction::SetTarget(t) => {
             state.target = t;
+            state.selected_color_slot = 0;
             false
         }
         LightingAction::TogglePickMode => {
             state.target =
                 if state.target == LightingTarget::Lights { LightingTarget::Desk } else { LightingTarget::Lights };
+            state.selected_color_slot = 0;
             false
         }
         LightingAction::HoverEffect(k) => {
             state.hovered_effect = k;
             false
         }
+        LightingAction::SelectColorSlot(slot) => {
+            state.selected_color_slot = slot;
+            false
+        }
         LightingAction::SelectEffectKind(kind) => {
             record(None);
+            state.selected_color_slot = 0;
             if let Some(fx) = ensure_zone_mut(config, &state.target, device_name) {
                 switch_effect_kind(fx, kind);
             }
@@ -471,6 +503,7 @@ pub fn apply_lighting_action(
         }
         LightingAction::DropZone(t) => {
             record(None);
+            state.selected_color_slot = 0;
             drop_zone(config, &t);
             false
         }
@@ -515,6 +548,11 @@ pub fn apply_lighting_action(
         }
         LightingAction::SetAudioLevel(v) => {
             viewport.audio_level = v.clamp(0.0, 1.0);
+            viewport.audio_manual = true;
+            false
+        }
+        LightingAction::ResetAudioAuto => {
+            viewport.audio_manual = false;
             false
         }
         LightingAction::SetWheelCenter(center) => {
@@ -860,6 +898,7 @@ pub fn render_lighting_view(
     let a_drop = on_action.clone();
     let drop_target = state.target.clone();
     let a_fx = on_action.clone();
+    let a_slot = on_action.clone();
     let a_br = on_action.clone();
     let a_sat = on_action;
     let has_own = has_custom_zone(config, &state.target);
@@ -886,9 +925,17 @@ pub fn render_lighting_view(
                     )
                 }),
         )
-        .child(effect_settings_panel(&active_effect, theme, move |next, w, cx| {
-            a_fx(LightingAction::UpdateEffect(next, Some("fx-param")), w, cx);
-        }))
+        .child(effect_settings_panel(
+            &active_effect,
+            state.selected_color_slot,
+            theme,
+            move |next, w, cx| {
+                a_fx(LightingAction::UpdateEffect(next, Some("fx-param")), w, cx);
+            },
+            move |slot, w, cx| {
+                a_slot(LightingAction::SelectColorSlot(slot), w, cx);
+            },
+        ))
         .child(
             div()
                 .pt(px(8.0))
