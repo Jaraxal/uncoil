@@ -87,6 +87,12 @@ may change config and device-file formats; such changes are called out under **C
 
 ### Fixed
 
+- **Device recovery.** Preparing one device no longer blocks the daemon loop. The daemon backs off
+  when a device fails to open or wake, retries transient HID timeouts, and paces wireless lighting by
+  the receiver's configured reply delay.
+- **macOS display wake.** Brief display-off readings no longer force devices to prepare again.
+  Confirmed system wakes still refresh devices.
+
 - **A device that missed the switch to custom frames is prepared again.** Preparing a device sends the
   custom-frame effect once, but its answer was never checked, and the one reply it read came 2 ms after the
   request, when the device may still show the previous command's "ok". A lost or busy effect left the device

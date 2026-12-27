@@ -79,6 +79,61 @@ pub fn candidates(api: &HidApi, defs: &[Arc<DeviceDef>], skip: &HashSet<CString>
     best.into_iter().filter(|(k, _)| !busy.contains(k)).map(|(_, (_, c))| c).collect()
 }
 
+/// Annotate macOS `IOUSBHostFamily` error codes that `mach_error_string()` reports as `"unknown error code"`.
+pub fn annotate_hid_message(msg: &str) -> String {
+    let lower = msg.to_ascii_lowercase();
+    let replacement = if lower.contains("0xe0005000") {
+        Some("(iokit/usbhost) pipe stalled (kUSBHostReturnPipeStalled)")
+    } else if lower.contains("0xe0005001") {
+        Some("(iokit/usbhost) no power (kUSBHostReturnNoPower)")
+    } else if lower.contains("0xe0005002") {
+        Some("(iokit/usbhost) redundant (kUSBHostReturnRedundant)")
+    } else {
+        None
+    };
+    if let (Some(label), Some(idx)) = (replacement, lower.find("unknown error code")) {
+        let mut out = String::with_capacity(msg.len() + label.len());
+        out.push_str(&msg[..idx]);
+        out.push_str(label);
+        out.push_str(&msg[idx + "unknown error code".len()..]);
+        return out;
+    }
+    msg.to_string()
+}
+
+/// Whether `e` looks like a transient USB control-transfer timeout or pipe stall (rather than a device removal).
+pub fn is_transient_io_error(e: &anyhow::Error) -> bool {
+    let Some(error) = e.downcast_ref::<hidapi::HidError>() else { return false };
+    let s = error.to_string().to_ascii_lowercase();
+    if [
+        "0xe00002ed",
+        "device not responding",
+        "0xe00002c0",
+        "no such device",
+        "device is disconnected",
+        "not connected",
+    ]
+    .iter()
+    .any(|p| s.contains(p))
+    {
+        return false;
+    }
+    [
+        "0xe00002d6",
+        "i/o timeout",
+        "0xe0005000",
+        "kusbhostreturnpipestalled",
+        "pipe stalled",
+        "0xe000404f",
+        "pipe has stalled",
+        "0xe0004051",
+        "transaction timed out",
+        "semaphore timeout",
+    ]
+    .iter()
+    .any(|p| s.contains(p))
+}
+
 /// Razer devices (vendor 0x1532) on the bus that no definition knows, with their interface numbers
 /// (from `api`'s device list, like [`candidates`]).
 pub fn unknown_devices(api: &HidApi, defs: &[Arc<DeviceDef>]) -> Vec<UnknownDevice> {
@@ -88,6 +143,10 @@ pub fn unknown_devices(api: &HidApi, defs: &[Arc<DeviceDef>]) -> Vec<UnknownDevi
             continue;
         }
         let pid = info.product_id();
+        // The Barracuda V2 Pro exposes consumer controls with no known lighting interface.
+        if pid == 0x0592 {
+            continue;
+        }
         if defs.iter().any(|d| d.vendor_id == RAZER_VID && d.endpoint_for(pid).is_some()) {
             continue;
         }
@@ -100,16 +159,18 @@ pub fn unknown_devices(api: &HidApi, defs: &[Arc<DeviceDef>]) -> Vec<UnknownDevi
 }
 
 impl LiveDevice {
-    /// Open and prepare (see [`LiveDevice::prepare`]).
-    /// Returns Ok(None) when the endpoint exists but nothing answers (e.g. a dongle whose mouse is
-    /// on its cable).
-    pub fn open(api: &HidApi, c: Candidate) -> Result<Option<LiveDevice>> {
+    /// Open the HID handle. The renderer prepares it before publishing the connection.
+    pub fn open_handle(api: &HidApi, c: Candidate) -> Result<LiveDevice> {
         let dev = api.open_path(&c.path).with_context(|| format!("open {}", c.def.name))?;
-        let mut d = LiveDevice { def: c.def, endpoint: c.endpoint, path: c.path, dev, busy_retries: 0, errors: 0 };
-        Ok(match d.prepare()? {
-            Status::Ok => Some(d),
-            _ => None,
-        })
+        Ok(LiveDevice { def: c.def, endpoint: c.endpoint, path: c.path, dev, busy_retries: 0, errors: 0 })
+    }
+
+    /// Give a wireless receiver time to consume each unacknowledged frame.
+    pub fn min_frame_interval(&self) -> Duration {
+        if self.def.quirks.ack_every_report {
+            return Duration::ZERO;
+        }
+        self.reply_wait(Duration::ZERO)
     }
 
     /// Devices that stream frames: normal (firmware) mode, then the custom-frame effect once. Safe to
@@ -372,5 +433,16 @@ mod tests {
         // the HyperSpeed dongle with its mouse on the cable: "not here yet", after one read
         let mode = proto::set_device_mode(0x1F, DeviceMode::Normal);
         assert_eq!(settle_with(&mode, &[reply(&mode, Status::Timeout)]), (Status::Timeout, 0, 1));
+    }
+
+    #[test]
+    fn distinguishes_transient_hid_errors_from_disconnects() {
+        let hid = |message: &str| anyhow::anyhow!(hidapi::HidError::HidApiError { message: message.into() });
+        assert!(is_transient_io_error(&hid("IOHIDDeviceSetReport failed: (0xE00002D6) (iokit/common) I/O Timeout")));
+        assert!(is_transient_io_error(&hid("IOHIDDeviceSetReport failed: (0xE0005000) unknown error code")));
+        assert!(!is_transient_io_error(&hid("IOHIDDeviceSetReport failed: (0xE00002ED) device not responding")));
+        assert!(!is_transient_io_error(&anyhow::anyhow!("semaphore timeout")));
+        let msg = "IOHIDDeviceSetReport failed: (0xE0005000) unknown error code";
+        assert!(annotate_hid_message(msg).ends_with("pipe stalled (kUSBHostReturnPipeStalled)"));
     }
 }

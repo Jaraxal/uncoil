@@ -29,7 +29,7 @@ use anyhow::Result;
 use hidapi::HidApi;
 use std::collections::{HashMap, HashSet};
 use std::ffi::CString;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Mutex, RwLock};
 use std::thread;
@@ -51,6 +51,10 @@ const STATUS_EVERY: Duration = Duration::from_secs(2);
 const TICK: Duration = Duration::from_millis(33);
 /// How often a device whose prepare keeps failing is tried again (each try holds the shared device lock).
 const PREPARE_RETRY: Duration = Duration::from_secs(1);
+const PREPARE_RETRY_MAX: Duration = Duration::from_secs(15);
+const MAX_TRANSIENT_IO_ERRORS: u32 = 3;
+const OPEN_RETRY: Duration = Duration::from_secs(5);
+const OPEN_RETRY_MAX: Duration = Duration::from_secs(30);
 /// Windows' default timer resolution, the granularity of a channel's `recv_timeout`.
 const TIMER_TICK: Duration = Duration::from_millis(16);
 
@@ -72,6 +76,9 @@ struct Shared {
     wake: AtomicU32,
     t0: Instant,
     open_paths: Mutex<HashSet<CString>>,
+    present_paths: Mutex<HashSet<CString>>,
+    open_failed: Mutex<HashMap<CString, pace::Backoff>>,
+    registry_changed: AtomicBool,
     stats: Mutex<HashMap<CString, DeviceStatus>>,
     /// Connected devices, for the control pipe.
     registry: Arc<control::Registry>,
@@ -95,6 +102,16 @@ impl Shared {
         self.config.read().unwrap().clone()
     }
 
+    fn open_failed(&self, path: CString, name: &str, pid: u16, error: &anyhow::Error) {
+        let mut failures = self.open_failed.lock().unwrap();
+        let next = failures.entry(path).or_insert_with(|| {
+            let message = transport::annotate_hid_message(&format!("{error:#}"));
+            log::line(&format!("open {name} ({pid:04X}) failed: {message}; trying again"));
+            pace::Backoff::new(OPEN_RETRY, OPEN_RETRY_MAX)
+        });
+        next.fail(Instant::now());
+    }
+
     /// Rebuild the desk from the config, the connected devices and the OpenRGB devices being driven. Returns
     /// whether any device moved.
     fn rearrange(&self, defs: &[Arc<DeviceDef>]) -> bool {
@@ -103,6 +120,20 @@ impl Shared {
         let moved = !desk.same_places(&self.inputs.desk());
         self.inputs.set_desk(desk);
         moved
+    }
+}
+
+/// Reserve the path during preparation and rendering, releasing it on every exit.
+struct OpenPath {
+    shared: Arc<Shared>,
+    path: CString,
+}
+
+impl Drop for OpenPath {
+    fn drop(&mut self) {
+        self.shared.stats.lock().unwrap().remove(&self.path);
+        self.shared.open_paths.lock().unwrap().remove(&self.path);
+        self.shared.registry_changed.store(true, Ordering::Release);
     }
 }
 
@@ -219,6 +250,9 @@ fn main() -> Result<()> {
         wake: AtomicU32::new(0),
         t0: Instant::now(),
         open_paths: Mutex::new(HashSet::new()),
+        present_paths: Mutex::new(HashSet::new()),
+        open_failed: Mutex::new(HashMap::new()),
+        registry_changed: AtomicBool::new(false),
         stats: Mutex::new(HashMap::new()),
         registry,
         journal: Arc::new(exec::Journal { path: Some(exec::Journal::default_path()) }),
@@ -242,6 +276,7 @@ fn main() -> Result<()> {
     let mut seen_conflicts = conflicts::Seen::default();
 
     let mut api = HidApi::new()?;
+    *shared.present_paths.lock().unwrap() = api.device_list().map(|info| info.path().to_owned()).collect();
     let mut cfg_mtime = mtime(&Config::path());
     let mut last_cfg_check = Instant::now();
     let watching = hotplug::watch();
@@ -249,12 +284,11 @@ fn main() -> Result<()> {
         log::line("no device notices from the system; looking for devices every few seconds instead");
     }
     let mut rescan = pace::Rescan::new(watching);
-    // paths whose failure to open was logged, so a device that stays unavailable is logged once
-    let mut open_failed: HashSet<CString> = HashSet::new();
     // None: scan right away
     let mut last_conflict_scan: Option<Instant> = None;
     let mut last_status = Instant::now();
-    let mut last_display = DisplayState::On;
+    let debounce = if cfg!(target_os = "macos") { Duration::from_secs(3) } else { Duration::ZERO };
+    let mut display_filter = pace::DisplayFilter::new(display::current(), debounce, display::system_wakes());
     let started = unix_now();
     let mut prev = Instant::now();
     let mut selfstat = selfstat::SelfStat::new();
@@ -299,14 +333,12 @@ fn main() -> Result<()> {
         }
 
         // display fade: off -> 0, dimmed -> dim_level, on -> 1
-        let ds = display::current();
-        let woke = last_display == DisplayState::Off && ds != last_display;
-        if ds != last_display {
-            log::line(&format!("display {}", ds.as_str()));
-            if woke {
-                shared.wake.fetch_add(1, Ordering::Relaxed);
-            }
-            last_display = ds;
+        let (ds, transition, woke) = display_filter.update(display::current(), display::system_wakes(), now);
+        if let Some(state) = transition {
+            log::line(&format!("display {}", state.as_str()));
+        }
+        if woke {
+            shared.wake.fetch_add(1, Ordering::Relaxed);
         }
         let target = match ds {
             DisplayState::Off if cfg.display.off_when_display_off => 0.0,
@@ -329,25 +361,22 @@ fn main() -> Result<()> {
         // pick up new / replugged devices
         let look = rescan.due(now, hotplug::changes(), woke);
         if let Some(look) = look {
-            if look == pace::Look::List {
-                let _ = api.refresh_devices();
+            if look == pace::Look::List && api.refresh_devices().is_ok() {
+                let present: HashSet<CString> = api.device_list().map(|info| info.path().to_owned()).collect();
+                shared.open_failed.lock().unwrap().retain(|path, _| present.contains(path));
+                *shared.present_paths.lock().unwrap() = present;
             }
             let skip = shared.open_paths.lock().unwrap().clone();
             for cand in transport::candidates(&api, &defs, &skip) {
+                let path = cand.path.clone();
+                if !shared.open_failed.lock().unwrap().get(&path).is_none_or(|retry| retry.due(now)) {
+                    continue;
+                }
                 let name = cand.def.name.clone();
                 let pid = cand.endpoint.product_id;
-                let path = cand.path.clone();
-                match LiveDevice::open(&api, cand) {
-                    Ok(Some(dev)) => {
-                        open_failed.remove(&path);
-                        log::line(&format!("opened {name} ({pid:04X}, {})", dev.endpoint.connection));
-                        spawn_renderer(shared.clone(), dev);
-                    }
-                    Ok(None) => {} // endpoint present, nobody answering (e.g. dongle while mouse is wired)
-                    Err(e) if open_failed.insert(path) => {
-                        log::line(&format!("open {name} ({pid:04X}) failed: {e:#}; trying again"));
-                    }
-                    Err(_) => {}
+                match LiveDevice::open_handle(&api, cand) {
+                    Ok(dev) => spawn_renderer(shared.clone(), dev),
+                    Err(e) => shared.open_failed(path, &name, pid, &e),
                 }
             }
         }
@@ -373,7 +402,8 @@ fn main() -> Result<()> {
             }
             *shared.conflicts.lock().unwrap() = found;
         }
-        if look.is_some() {
+        let registry_changed = shared.registry_changed.swap(false, Ordering::AcqRel);
+        if look.is_some() || registry_changed {
             // connected devices with a layout join the desk; ones that left free their spot
             let now_connected = shared.registry.connected_ids();
             if now_connected != connected {
@@ -399,34 +429,54 @@ fn main() -> Result<()> {
 
 /// One thread per device: render the shared effect at the configured fps, and run control-pipe commands
 /// for this device between frames.
-fn spawn_renderer(shared: Arc<Shared>, mut dev: LiveDevice) {
+fn spawn_renderer(shared: Arc<Shared>, dev: LiveDevice) {
     let path = dev.path.clone();
     shared.open_paths.lock().unwrap().insert(path.clone());
-    let hw_state = Arc::new(Mutex::new(None::<HwEffect>));
-    // read-only check results for this connection; dropped (and forgotten) when the device goes away
-    let mut checks = checks::Checks::new(&dev.def);
-    let (jobs, registration) = shared.registry.register(
-        dev.def.clone(),
-        dev.endpoint.product_id,
-        dev.endpoint.connection.clone(),
-        hw_state.clone(),
-        checks.mirror(),
-    );
-    thread::Builder::new()
+    let reservation = OpenPath { shared: shared.clone(), path };
+    let device_name = dev.def.name.clone();
+    let _ = thread::Builder::new()
         .name(dev.def.id.clone())
         .spawn(move || {
-            let _registration = registration;
+            let _reservation = reservation;
+            let mut dev = dev;
+            match dev.prepare() {
+                Ok(uncoil_core::proto::Status::Ok) => {
+                    shared.open_failed.lock().unwrap().remove(&dev.path);
+                    log::line(&format!(
+                        "opened {} ({:04X}, {})",
+                        dev.def.name, dev.endpoint.product_id, dev.endpoint.connection
+                    ));
+                }
+                Ok(_) => {
+                    shared.open_failed.lock().unwrap().remove(&dev.path);
+                    return;
+                }
+                Err(e) => {
+                    shared.open_failed(dev.path.clone(), &dev.def.name, dev.endpoint.product_id, &e);
+                    return;
+                }
+            }
+            let hw_state = Arc::new(Mutex::new(None::<HwEffect>));
+            // Read-only checks belong to this connection and are forgotten on disconnect.
+            let mut checks = checks::Checks::new(&dev.def);
+            let (jobs, _registration) = shared.registry.register(
+                dev.def.clone(),
+                dev.endpoint.product_id,
+                dev.endpoint.connection.clone(),
+                hw_state.clone(),
+                checks.mirror(),
+            );
+            shared.registry_changed.store(true, Ordering::Release);
             // a firmware effect replaces streamed frames until the config changes or `effect.software`
             let mut hw: Option<HwEffect> = None;
             let mut hw_dark = false;
             // following the display with the firmware effect failed (logged once until it works again)
             let mut hw_failing = false;
-            // prepare again (after a wake, or when a firmware effect ends): tried at once, then every
-            // PREPARE_RETRY until the device answers ok, since a busy lock or a busy device only delays it (and
-            // every try holds the lock other programs wait on); the first failure is logged
+            // After a wake, start with a short retry and back off if the device still cannot answer.
             let mut needs_prepare = false;
-            let mut prepare_failing = false;
-            let mut last_prepare = Instant::now();
+            let mut prepare_retry = pace::Backoff::new(PREPARE_RETRY, PREPARE_RETRY_MAX);
+            let mut io_errors = 0u32;
+            let mut frame_retry_at = None;
             let mut last_ping = Instant::now();
             let mut jobs_open = true;
             let mut gen = u32::MAX;
@@ -436,6 +486,7 @@ fn spawn_renderer(shared: Arc<Shared>, mut dev: LiveDevice) {
             let def = dev.def.clone();
             // feature-only devices (no lighting) are only served commands, never frames
             let streams = def.streams_frames();
+            let min_frame_interval = dev.min_frame_interval();
             let names: Vec<Vec<String>> = def.matrix.as_ref().map(|m| m.names.clone()).unwrap_or_default();
             let mut dark_frames = 0u32;
             let mut shown = pace::Shown::default();
@@ -443,7 +494,10 @@ fn spawn_renderer(shared: Arc<Shared>, mut dev: LiveDevice) {
             let mut fps_window = Instant::now();
             loop {
                 let start = Instant::now();
-                // the generation first: a change in between is then seen as one on the next round
+                if !shared.present_paths.lock().unwrap().contains(&dev.path) {
+                    log::line(&format!("lost {} (disconnected)", dev.def.name));
+                    break;
+                }
                 let g = shared.generation.load(Ordering::Acquire);
                 let cfg = shared.config();
                 let dg = shared.desk_generation.load(Ordering::Relaxed);
@@ -459,11 +513,15 @@ fn spawn_renderer(shared: Arc<Shared>, mut dev: LiveDevice) {
                         *hw_state.lock().unwrap() = None;
                         hw_dark = false;
                         needs_prepare = true;
+                        prepare_retry.reset();
                     }
                 }
                 let w = shared.wake.load(Ordering::Relaxed);
                 if w != wake {
                     wake = w;
+                    io_errors = 0;
+                    frame_retry_at = None;
+                    prepare_retry.reset();
                     if hw.is_some() {
                         // count it as dark, so the effect is applied again below, and tried until it goes through
                         hw_dark = true;
@@ -471,36 +529,55 @@ fn spawn_renderer(shared: Arc<Shared>, mut dev: LiveDevice) {
                         needs_prepare = true;
                     }
                 }
-                if needs_prepare && hw.is_none() && (!prepare_failing || last_prepare.elapsed() >= PREPARE_RETRY) {
-                    last_prepare = Instant::now();
+                if needs_prepare && hw.is_none() && prepare_retry.due(start) {
                     shown.forget();
                     let res = dev.prepare();
-                    if matches!(res, Ok(uncoil_core::proto::Status::Ok)) {
-                        needs_prepare = false;
-                        prepare_failing = false;
-                    } else if !prepare_failing {
-                        prepare_failing = true;
-                        let why = match res {
-                            Ok(st) => format!("the device answered {st:?}"),
-                            Err(e) => format!("{e:#}"),
-                        };
-                        log::line(&format!("re-prepare {} failed ({why}); trying again", dev.def.name));
+                    match res {
+                        Ok(uncoil_core::proto::Status::Ok) => {
+                            needs_prepare = false;
+                            io_errors = 0;
+                            dark_frames = 0;
+                            prepare_retry.reset();
+                        }
+                        Ok(st) => {
+                            if prepare_retry.first_attempt() {
+                                log::line(&format!(
+                                    "re-prepare {} failed (the device answered {st:?}); trying again",
+                                    dev.def.name
+                                ));
+                            }
+                            io_errors = 0;
+                            prepare_retry.fail(Instant::now());
+                        }
+                        Err(e) => {
+                            if !uncoil_hid::guard::is_busy(&e) && !retry_io(&e, &mut io_errors) {
+                                log_lost(&dev, &e);
+                                break;
+                            }
+                            if prepare_retry.first_attempt() {
+                                let why = transport::annotate_hid_message(&format!("{e:#}"));
+                                log::line(&format!("re-prepare {} failed ({why}); trying again", dev.def.name));
+                            }
+                            prepare_retry.fail(Instant::now());
+                        }
                     }
                 }
                 let level = shared.level();
                 let dark = level <= 0.0;
                 let scene = cfg.effect.is_still().then_some(pace::Scene { config: g, desk: dg, level });
-                if hw.is_some() || !streams {
-                    // no frames go out, so check now and then that the device is still there
-                    if last_ping.elapsed() >= Duration::from_secs(2) {
-                        last_ping = Instant::now();
-                        match dev.query(&uncoil_core::proto::get_device_mode(dev.tid())) {
-                            // another program held the Razer device lock: the device is still there
-                            Err(e) if !uncoil_hid::guard::is_busy(&e) => {
-                                log::line(&format!("lost {} ({e:#})", dev.def.name));
-                                break;
-                            }
-                            _ => {}
+                if !needs_prepare
+                    && (hw.is_some() || !streams || (dark && dark_frames >= 3))
+                    && last_ping.elapsed() >= Duration::from_secs(2)
+                {
+                    // These endpoints have no frames to reveal a disconnect.
+                    last_ping = Instant::now();
+                    match dev.query(&uncoil_core::proto::get_device_mode(dev.tid())) {
+                        Ok(_) => io_errors = 0,
+                        Err(e) if uncoil_hid::guard::is_busy(&e) => {}
+                        Err(e) if retry_io(&e, &mut io_errors) => dev.errors += 1,
+                        Err(e) => {
+                            log_lost(&dev, &e);
+                            break;
                         }
                     }
                 }
@@ -522,7 +599,12 @@ fn spawn_renderer(shared: Arc<Shared>, mut dev: LiveDevice) {
                             Err(_) => {}
                         }
                     }
-                } else if streams && (!dark || dark_frames < 3) && (dark || !shown.settled(scene, start)) {
+                } else if streams
+                    && !needs_prepare
+                    && (!dark || dark_frames < 3)
+                    && (dark || !shown.settled(scene, start))
+                    && frame_retry_at.is_none_or(|retry| start >= retry)
+                {
                     // once faded out, send a few black frames and then idle (the device holds the frame); only
                     // frames that went out count, so a skipped one (lock busy) does not leave the lights on
                     let t = shared.t0.elapsed().as_secs_f32();
@@ -551,12 +633,19 @@ fn spawn_renderer(shared: Arc<Shared>, mut dev: LiveDevice) {
                             dark_frames += (dark && sent) as u32;
                             if sent {
                                 shown.sent(colors, scene, start);
+                                io_errors = 0;
+                                frame_retry_at = None;
                             } else {
                                 shown.forget();
                             }
                         }
+                        Err(e) if retry_io(&e, &mut io_errors) => {
+                            dev.errors += 1;
+                            shown.forget();
+                            frame_retry_at = Some(Instant::now() + Duration::from_millis(250 * u64::from(io_errors)));
+                        }
                         Err(e) => {
-                            log::line(&format!("lost {} ({e:#})", dev.def.name));
+                            log_lost(&dev, &e);
                             break;
                         }
                     }
@@ -584,12 +673,12 @@ fn spawn_renderer(shared: Arc<Shared>, mut dev: LiveDevice) {
                     );
                 }
 
-                let target = if dark || hw.is_some() || !streams {
+                let target = if dark || hw.is_some() || !streams || needs_prepare {
                     Duration::from_millis(250)
                 } else if shown.settled(scene, start) {
-                    pace::REST
+                    pace::REST.max(min_frame_interval)
                 } else {
-                    Duration::from_secs_f32(1.0 / cfg.fps.clamp(5, 60) as f32)
+                    Duration::from_secs_f32(1.0 / cfg.fps.clamp(5, 60) as f32).max(min_frame_interval)
                 };
                 // wait for the next frame, running any control commands for this device meanwhile. Look at the
                 // queue at least once even when the frame took longer than its slot (the BlackWidow's
@@ -630,10 +719,21 @@ fn spawn_renderer(shared: Arc<Shared>, mut dev: LiveDevice) {
                     }
                 }
             }
-            shared.stats.lock().unwrap().remove(&path);
-            shared.open_paths.lock().unwrap().remove(&path);
         })
-        .expect("spawn renderer");
+        .inspect_err(|error| log::line(&format!("start renderer for {device_name}: {error}")));
+}
+
+fn retry_io(error: &anyhow::Error, consecutive: &mut u32) -> bool {
+    if !transport::is_transient_io_error(error) {
+        return false;
+    }
+    *consecutive += 1;
+    *consecutive < MAX_TRANSIENT_IO_ERRORS
+}
+
+fn log_lost(dev: &LiveDevice, error: &anyhow::Error) {
+    let message = transport::annotate_hid_message(&format!("{error:#}"));
+    log::line(&format!("lost {} ({message})", dev.def.name));
 }
 
 /// Show a firmware effect for this session (not saved to the device).
