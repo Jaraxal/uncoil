@@ -125,7 +125,7 @@ read-only check.
 | class/id | name | args → reply | notes |
 |---|---|---|---|
 | `02/14` / `02/94` | scroll mode | `[1, 0 tactile / 1 free spin]`; the get sends `[1]` | |
-| `02/30` / `02/B0` | scroll mode (HyperScroll Gen-2) | `[1, 0 tactile / 1 free spin / 2 precision tactile]`; the get sends `[1]` | read on Naga V3 Pro (`0x00E7`, `0x00E8`, 2026-12-25); prior art OpenRazer PR #2945 |
+| `02/30` / `02/B0` | scroll mode (HyperScroll Gen-2) | `[1, 0 tactile / 1 free spin / 2 precision tactile]`; the get sends `[1]` | read on Naga V3 Pro (`0x00E7`, `0x00E8`, 2026-12-25); wrote mode 2 and restored mode 0 with readback on both writes (`0x00E8`, firmware 1.01, 2026-12-27); prior art OpenRazer PR #2945 |
 | `02/16` / `02/96` | scroll acceleration | `[1, 0 off / 1 on]` | |
 | `02/17` / `02/97` | Smart Reel | `[1, 0 off / 1 on]` | switches to free spin when the wheel is flicked fast |
 

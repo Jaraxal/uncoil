@@ -794,7 +794,7 @@ mod tests {
     fn builtins_parse_and_validate() {
         let defs = builtin();
         let supported: Vec<&DeviceDef> = defs.iter().filter(|d| !d.is_experimental()).collect();
-        assert_eq!(supported.len(), 3);
+        assert_eq!(supported.len(), 6);
         let kb = defs.iter().find(|d| d.kind == Kind::Keyboard && !d.is_experimental()).unwrap();
         let m = kb.matrix.as_ref().unwrap();
         assert_eq!(m.names[0][14], "LU1");

@@ -1,15 +1,15 @@
-# Razer Leviathan V2 X (experimental)
+# Razer Leviathan V2 X
 #
 # Built from OpenRGB RazerDevices.cpp (leviathan_v2x_device, 1x14 Speaker Underglow, report_id = 0x07) and
 # OpenRazer PR #2903 (HID feature report ID 7 / wValue 0x0307). Live per-LED lighting and 2/2 read-only
-# checks passed on 0x054A with report_id = 0x07 on 2026-12-25; onboard writes remain gated while experimental.
+# checks passed on 0x054A (wired) with report_id = 0x07 on 2026-12-25. Onboard effects remain unverified.
 
 id = "razer-leviathan-v2-x"
 name = "Razer Leviathan V2 X"
 kind = "other"
 vendor_id = 0x1532
-support = "experimental"
 features = ["lighting", "hw_effects"]
+unverified = ["hw_effects"]
 
 [sources]
 openrazer = "PR #2903: RazerLeviathanV2X (0x054A), 1x14 matrix, HID feature report ID 0x07"

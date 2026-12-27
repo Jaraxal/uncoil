@@ -267,6 +267,7 @@ export interface Capabilities {
 	connected: boolean;
 	features: Feature[];
 	hw_effects: string[];
+	scroll_v2_mode?: boolean;
 	keymap_layers: Layer[];
 	keys: KeyInfo[];
 	dial_modes: string[];

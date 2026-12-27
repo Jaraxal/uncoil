@@ -1,16 +1,16 @@
-# Razer Naga V3 Pro (experimental)
+# Razer Naga V3 Pro
 #
 # Built from OpenRazer PR #2945, OpenRGB RazerDevices.cpp (naga_pro_v3), and live inspection of PID 0x00E7
 # (wired) and PID 0x00E8 (dongle): both use interface 3, usage page 0x01, usage 0x03, 90-byte feature report.
-# Live per-LED lighting and 8/8 read-only checks passed on both 0x00E7 (wired) and 0x00E8 (dongle) on
-# 2026-12-25; onboard writes remain gated while experimental.
+# Live lighting and 8/8 read-only checks passed on wired and dongle connections on 2026-12-25.
+# On 2026-12-27 the dongle (firmware 1.01) read back Precision tactile and then the restored Tactile mode.
 
 id = "razer-naga-v3-pro"
 name = "Razer Naga V3 Pro"
 kind = "mouse"
 vendor_id = 0x1532
-support = "experimental"
 features = ["lighting", "hw_effects", "keymap", "profiles", "dpi", "poll_rate", "power", "scroll"]
+unverified = ["hw_effects", "keymap", "dpi", "poll_rate", "power"]
 
 [sources]
 openrazer = "PR #2945: RazerNagaV3ProWired (0x00E7), RazerNagaV3ProWireless (0x00E8), HyperScroll Gen-2 (02/30, 02/B0)"

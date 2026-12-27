@@ -333,6 +333,7 @@ fn capabilities(
         connected,
         features: d.features.clone(),
         hw_effects: d.hw_effects.as_ref().map(|h| h.effects.clone()).unwrap_or_default(),
+        scroll_v2_mode: d.scroll.as_ref().is_some_and(|s| s.mode && s.v2_mode),
         keymap_layers: km.map(|k| k.layers.clone()).unwrap_or_default(),
         keys: km
             .map(|k| k.keys.iter().map(|k| KeyInfo { id: k.id, name: k.name.clone(), led: k.led.clone() }).collect())
@@ -418,6 +419,10 @@ mod tests {
         // the Basilisk's unverified features and the experimental mouse start untested
         let b: Capabilities = c.handle(req("capabilities", Some("basilisk"), Value::Null)).into_result().unwrap();
         assert_eq!(b.unverified, vec![Feature::Power, Feature::Scroll]);
+        assert!(!b.scroll_v2_mode);
+        let naga: Capabilities =
+            c.handle(req("capabilities", Some("razer-naga-v3-pro"), Value::Null)).into_result().unwrap();
+        assert!(naga.scroll_v2_mode);
         let state = |caps: &Capabilities, f: Feature| caps.checks.iter().find(|c| c.feature == f).unwrap().state;
         assert_eq!(state(&b, Feature::Scroll), ipc::CheckState::Untested);
         assert_eq!(state(&b, Feature::Dpi), ipc::CheckState::NotNeeded);

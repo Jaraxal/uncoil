@@ -189,7 +189,7 @@
 	});
 	const scrollDirty = $derived(Object.keys(scrollChanges).length > 0);
 	const MODES = $derived<{ value: ScrollMode; label: string }[]>(
-		scroll?.mode === 'precision_tactile'
+		caps?.scroll_v2_mode
 			? [
 					{ value: 'tactile', label: 'Tactile' },
 					{ value: 'free_spin', label: 'Free spin' },

@@ -22,10 +22,11 @@ may change config and device-file formats; such changes are called out under **C
   again. Changes wait for two looks in a row to agree, so a program starting up costs one OpenRGB restart.
   The PC page lists the devices under "Run by other software". This replaces the single "skip RAM while
   iCUE runs" rule, which also stays covered: iCUE claims all RAM.
-- **Three new experimental devices:** Razer Naga V3 Pro (`0x00E7` wired and `0x00E8` dongle), Razer Huntsman
+- **Three new device definitions:** Razer Naga V3 Pro (`0x00E7` wired and `0x00E8` dongle), Razer Huntsman
   V3 Pro Low-profile Tenkeyless 8KHz (`0x02E6`, with keyboard case art), and Razer Leviathan V2 X (`0x054A`).
-  Live lighting and read-only checks passed on hardware (2026-12-25); they remain in `devices/experimental/`
-  with onboard writes gated.
+  Live lighting and read-only checks passed on all three. The Naga's scroll mode was saved and restored
+  via dongle. Writes for unverified features still require a read-only check.
+  [Hardware report](https://github.com/justinthevoid/uncoil/pull/51).
 - **Protocol extensions:** per-endpoint HID feature `report_id` (used by Leviathan V2 X on `0x07`), support
   for `0F/80` whole-device lighting regions with `led = 0` and non-zero dimensions, and HyperScroll Gen-2
   scroll mode support (`[scroll] v2_mode = true`, `02/30` / `02/B0`, `precision_tactile` / `precision-tactile`

@@ -1,16 +1,16 @@
-# Razer Huntsman V3 Pro Low-profile Tenkeyless 8KHz (experimental)
+# Razer Huntsman V3 Pro Low-profile Tenkeyless 8KHz
 #
 # Built from OpenRazer issue #2922 (PID 0x02E6, interface 3, usage page 0x0C, usage 0x01, 90-byte feature
 # report) and adapted from devices/experimental/razer-huntsman-v3-pro-tkl.toml (6x18 ANSI TKL matrix per
 # live 0F/80 reply). Live per-LED lighting and 4/4 read-only checks passed on 0x02E6 firmware 1.01 on
-# 2026-12-25; physical LED column alignment and onboard writes are not yet confirmed.
+# 2026-12-25; physical LED column alignment and onboard writes are not confirmed.
 
 id = "razer-huntsman-v3-pro-low-profile-tkl-8khz"
 name = "Razer Huntsman V3 Pro Low-profile Tenkeyless 8KHz"
 kind = "keyboard"
 vendor_id = 0x1532
-support = "experimental"
 features = ["lighting", "hw_effects", "keymap", "profiles"]
+unverified = ["hw_effects", "keymap"]
 
 [sources]
 openrazer = "Issue #2922 (1532:02E6 descriptor dump); layout mirrored from razer-huntsman-v3-pro-tkl"
