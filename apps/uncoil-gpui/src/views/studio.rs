@@ -13,7 +13,7 @@ use crate::art::catalog::{
     lights_of_mask, marked_set, paint_mask, switch_effect_kind,
 };
 use crate::battery::short_name;
-use crate::canvas::desk_preview::{DeskViewport, SelectionTool, apply_marquee_lights};
+use crate::canvas::desk_preview::{DeskViewport, SelectionTool, apply_arrange_move, apply_marquee_lights};
 use crate::components::effect_settings::effect_settings_panel;
 use crate::components::primitives::{
     PersistenceScope, field_label, hint_text, page_title, primary_button, quiet_button, scope_badge, section_card,
@@ -313,6 +313,20 @@ pub fn apply_studio_action(
             LightingAction::ToggleArrange => {
                 viewport.arranging = !viewport.arranging;
                 false
+            }
+            LightingAction::ArrangeMove(id, dx, dy, fine) => {
+                record(None);
+                apply_arrange_move(config, desk, &id, dx, dy, fine);
+                true
+            }
+            LightingAction::ResetArrangement => {
+                if !config.desk.is_empty() {
+                    record(None);
+                    config.desk.clear();
+                    true
+                } else {
+                    false
+                }
             }
             LightingAction::ZoomBy(f) => {
                 viewport.zoom_by(f);

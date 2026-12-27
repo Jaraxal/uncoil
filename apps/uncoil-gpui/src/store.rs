@@ -128,6 +128,20 @@ impl ConfigStore {
         Ok(())
     }
 
+    /// Reload from disk only when there are no unsaved edits or active conflict.
+    /// Otherwise preserve in-memory edits, flag `conflict = true`, and set `save_error`.
+    pub fn reload_if_clean_or_flag_conflict(&mut self) -> bool {
+        if self.dirty || self.conflict {
+            self.conflict = true;
+            self.save_error =
+                Some("config.json was changed outside the app. Keep your changes or reload the file.".into());
+            false
+        } else {
+            let _ = self.reload_from_disk();
+            true
+        }
+    }
+
     pub fn clear_history(&mut self) {
         self.undo_stack.clear();
         self.redo_stack.clear();
@@ -370,5 +384,32 @@ mod tests {
         store.config.brightness = f32::NAN;
         store.dirty = true;
         assert!(matches!(store.flush_now(), Err(SaveError::Invalid(_))));
+    }
+
+    #[test]
+    fn reload_if_clean_or_flag_conflict_preserves_dirty_edits() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        let mut store = ConfigStore::new(path.clone());
+        store.load().unwrap();
+        store.save_now(false).unwrap();
+
+        // Clean store reloads updated disk state.
+        let ext1 = Config { brightness: 0.65, ..Config::default() };
+        std::fs::write(&path, serde_json::to_string_pretty(&ext1).unwrap()).unwrap();
+        assert!(store.reload_if_clean_or_flag_conflict());
+        assert!(!store.conflict && !store.dirty);
+        assert!((store.config.brightness - 0.65).abs() < 1e-6);
+
+        // Dirty store keeps in-memory edits and flags conflict instead of overwriting.
+        store.record_change(None, Instant::now());
+        store.config.brightness = 0.25;
+        let ext2 = Config { brightness: 0.90, ..Config::default() };
+        std::fs::write(&path, serde_json::to_string_pretty(&ext2).unwrap()).unwrap();
+        assert!(!store.reload_if_clean_or_flag_conflict());
+        assert!(store.conflict);
+        assert!(store.dirty);
+        assert!(store.save_error.is_some());
+        assert!((store.config.brightness - 0.25).abs() < 1e-6);
     }
 }

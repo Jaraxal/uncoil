@@ -373,12 +373,32 @@ impl AppShell {
         cx.notify();
     }
 
-    fn select_tab_index(&mut self, idx: usize, cx: &mut Context<Self>) {
+    /// Device tabs in exact visual order: `pipe_devices` first, then any extra `status.devices`.
+    pub fn ordered_device_tabs(&self) -> Vec<(String, String, bool)> {
+        let mut v = Vec::new();
+        for info in &self.pipe_devices {
+            v.push((info.id.clone(), short_name(&info.name).to_string(), info.support == Support::Experimental));
+        }
+        if let Some(st) = &self.status {
+            for d in &st.devices {
+                if !v.iter().any(|(id, _, _)| id == &d.id) {
+                    v.push((d.id.clone(), short_name(&d.name).to_string(), false));
+                }
+            }
+        }
+        v
+    }
+
+    pub fn ordered_device_ids(&self) -> Vec<String> {
+        self.ordered_device_tabs().into_iter().map(|(id, _, _)| id).collect()
+    }
+
+    pub fn select_tab_index(&mut self, idx: usize, cx: &mut Context<Self>) {
         if idx == 0 {
             self.select_tab(ActiveTab::Desk, cx);
             return;
         }
-        let ids = self.connected_ids();
+        let ids = self.ordered_device_ids();
         if let Some(id) = ids.get(idx - 1) {
             self.select_tab(ActiveTab::Device(id.clone()), cx);
         }
@@ -388,6 +408,7 @@ impl AppShell {
         let mut st = KeysViewState::for_device(id.clone());
         st.loading = true;
         self.keys = Some(st);
+        let req_id = id.clone();
         let client = self.daemon.clone();
         cx.spawn(async move |this, cx| {
             let res = cx
@@ -435,16 +456,17 @@ impl AppShell {
                     } else {
                         (Vec::new(), Vec::new())
                     };
-                    Ok::<_, daemon::DaemonFailure>((id, caps, profiles, normal, fn_map))
+                    Ok::<_, daemon::DaemonFailure>((caps, profiles, normal, fn_map))
                 })
                 .await;
             let _ = this.update(cx, |shell, cx| {
-                let conn_id = shell.keys.as_ref().map(|k| k.device_id.clone());
-                let conn = conn_id.as_deref().is_some_and(|id| shell.is_device_connected(id));
-                if let Some(k) = &mut shell.keys {
+                let conn = shell.is_device_connected(&req_id);
+                if let Some(k) = &mut shell.keys
+                    && k.device_id == req_id
+                {
                     k.loading = false;
                     match res {
-                        Ok((id, caps, profiles, normal, fn_map)) if k.device_id == id => {
+                        Ok((caps, profiles, normal, fn_map)) => {
                             k.caps = Some(caps);
                             if let Some(p) = profiles {
                                 k.apply_profile_list(p);
@@ -456,7 +478,6 @@ impl AppShell {
                             k.fn_map = fn_map.into_iter().map(|m| (m.name.clone(), m)).collect();
                             k.error = None;
                         }
-                        Ok(_) => {}
                         Err(e) => k.error = Some(e.message),
                     }
                     k.sync_drawer(conn);
@@ -468,6 +489,7 @@ impl AppShell {
     }
 
     fn reload_keymap_layer(&mut self, id: String, profile: u8, cx: &mut Context<Self>) {
+        let req_id = id.clone();
         let client = self.daemon.clone();
         if let Some(k) = &mut self.keys {
             k.loading = true;
@@ -486,21 +508,22 @@ impl AppShell {
                             &Command::KeymapDump(LayerArgs { layer: Layer::Hypershift, profile }),
                         )
                         .unwrap_or_default();
-                    Ok::<_, daemon::DaemonFailure>((id, profile, n, h))
+                    Ok::<_, daemon::DaemonFailure>((n, h))
                 })
                 .await;
             let _ = this.update(cx, |shell, cx| {
-                let conn_id = shell.keys.as_ref().map(|k| k.device_id.clone());
-                let conn = conn_id.as_deref().is_some_and(|id| shell.is_device_connected(id));
-                if let Some(k) = &mut shell.keys {
+                let conn = shell.is_device_connected(&req_id);
+                if let Some(k) = &mut shell.keys
+                    && k.device_id == req_id
+                    && k.selected_profile == Some(profile)
+                {
                     k.loading = false;
                     match res {
-                        Ok((rid, prof, n, h)) if k.device_id == rid && k.selected_profile == Some(prof) => {
+                        Ok((n, h)) => {
                             k.normal_map = n.into_iter().map(|m| (m.name.clone(), m)).collect();
                             k.fn_map = h.into_iter().map(|m| (m.name.clone(), m)).collect();
                             k.error = None;
                         }
-                        Ok(_) => {}
                         Err(e) => k.error = Some(e.message),
                     }
                     k.sync_drawer(conn);
@@ -513,6 +536,7 @@ impl AppShell {
 
     pub fn load_dial_screen_for(&mut self, id: String, cx: &mut Context<Self>) {
         self.dial_screen = Some(DialScreenViewState::for_device(id.clone()));
+        let req_id = id.clone();
         let client = self.daemon.clone();
         cx.spawn(async move |this, cx| {
             let res = cx
@@ -551,15 +575,16 @@ impl AppShell {
                     } else {
                         None
                     };
-                    Ok::<_, daemon::DaemonFailure>((id, caps, profiles, prof, dial, oled))
+                    Ok::<_, daemon::DaemonFailure>((caps, profiles, prof, dial, oled))
                 })
                 .await;
             let _ = this.update(cx, |shell, cx| {
-                let ds_id = shell.dial_screen.as_ref().map(|d| d.device_id.clone());
-                let conn = ds_id.as_deref().is_some_and(|id| shell.is_device_connected(id));
-                if let Some(ds) = &mut shell.dial_screen {
+                let conn = shell.is_device_connected(&req_id);
+                if let Some(ds) = &mut shell.dial_screen
+                    && ds.device_id == req_id
+                {
                     match res {
-                        Ok((rid, caps, profiles, prof, dial, oled)) if ds.device_id == rid => {
+                        Ok((caps, profiles, prof, dial, oled)) => {
                             ds.caps = Some(caps);
                             ds.profile_needed = profiles.as_ref().is_some_and(|p| p.ids.len() > 1 && prof.is_none());
                             ds.profiles = profiles;
@@ -572,7 +597,6 @@ impl AppShell {
                             ds.oled = oled;
                             ds.error = None;
                         }
-                        Ok(_) => {}
                         Err(e) => ds.error = Some(e.message),
                     }
                     ds.sync_buttons(conn);
@@ -659,9 +683,9 @@ impl AppShell {
                 | LightingAction::DropZone(_)
                 | LightingAction::SetBrightness(_)
                 | LightingAction::SetSaturation(_)
-                | LightingAction::ResetArrangement
                 | LightingAction::SetWheelCenter(_)
                 | LightingAction::PickLight(_, _, _)
+                | LightingAction::MarqueeLights(_, _)
                 | LightingAction::ArrangeMove(_, _, _, _) => {
                     let key = match &action {
                         LightingAction::UpdateEffect(_, k) => *k,
@@ -672,6 +696,9 @@ impl AppShell {
                         _ => None,
                     };
                     store.record_change(key, Instant::now());
+                }
+                LightingAction::ResetArrangement if !store.config.desk.is_empty() => {
+                    store.record_change(None, Instant::now());
                 }
                 _ => {}
             }
@@ -724,6 +751,16 @@ impl AppShell {
             StudioAction::UpdateLayerEffect(_) => self.store.record_change(Some("studio-fx"), Instant::now()),
             StudioAction::Preview(LightingAction::PickLight(_, _, _)) => {
                 self.store.record_change(Some("studio-pick"), Instant::now());
+            }
+            StudioAction::Preview(LightingAction::MarqueeLights(_, _))
+            | StudioAction::Preview(LightingAction::ArrangeMove(_, _, _, _)) => {
+                self.store.record_change(None, Instant::now());
+            }
+            StudioAction::Preview(LightingAction::ResetArrangement) if !self.store.config.desk.is_empty() => {
+                self.store.record_change(None, Instant::now());
+            }
+            StudioAction::Preview(LightingAction::SetWheelCenter(_)) => {
+                self.store.record_change(Some("studio-wheel"), Instant::now());
             }
             _ => {}
         }
@@ -849,6 +886,7 @@ impl AppShell {
             KeysAction::RunCheck => {
                 k.checking = true;
                 k.error = None;
+                let req_id = id.clone();
                 let client = self.daemon.clone();
                 cx.spawn(async move |this, cx| {
                     let res = cx
@@ -856,9 +894,10 @@ impl AppShell {
                         .spawn(async move { client.call_blocking::<Vec<FeatureCheck>>(Some(&id), &Command::CheckRun) })
                         .await;
                     let _ = this.update(cx, |shell, cx| {
-                        let conn_id = shell.keys.as_ref().map(|k| k.device_id.clone());
-                        let conn = conn_id.as_deref().is_some_and(|id| shell.is_device_connected(id));
-                        if let Some(k) = &mut shell.keys {
+                        let conn = shell.is_device_connected(&req_id);
+                        if let Some(k) = &mut shell.keys
+                            && k.device_id == req_id
+                        {
                             k.checking = false;
                             match res {
                                 Ok(checks) => {
@@ -890,6 +929,7 @@ impl AppShell {
                     frozen_items.iter().filter_map(|it| k.staged.get(&it.id).cloned()).collect();
                 k.saving = true;
                 k.results = None;
+                let req_id = id.clone();
                 let client = self.daemon.clone();
                 cx.spawn(async move |this, cx| {
                     let (outcomes, refresh) = cx
@@ -978,16 +1018,21 @@ impl AppShell {
                         })
                         .await;
                     let _ = this.update(cx, |shell, cx| {
-                        let conn_id = shell.keys.as_ref().map(|k| k.device_id.clone());
-                        let conn = conn_id.as_deref().is_some_and(|id| shell.is_device_connected(id));
-                        if let Some(k) = &mut shell.keys {
+                        let conn = shell.is_device_connected(&req_id);
+                        if let Some(k) = &mut shell.keys
+                            && k.device_id == req_id
+                        {
                             k.saving = false;
-                            for o in &outcomes {
-                                if matches!(o.status, StagedWriteStatus::Verified | StagedWriteStatus::Unchanged) {
-                                    k.staged.remove(&o.id);
+                            if k.selected_profile == Some(profile) && k.layer == layer {
+                                for o in &outcomes {
+                                    if matches!(o.status, StagedWriteStatus::Verified | StagedWriteStatus::Unchanged) {
+                                        k.staged.remove(&o.id);
+                                    }
                                 }
                             }
-                            if let Some(dump) = refresh {
+                            if k.selected_profile == Some(profile)
+                                && let Some(dump) = refresh
+                            {
                                 let target = match layer {
                                     Layer::Normal => &mut k.normal_map,
                                     Layer::Hypershift => &mut k.fn_map,
@@ -1016,6 +1061,7 @@ impl AppShell {
                 ds.selected_profile = Some(p);
                 ds.profile_needed = false;
                 ds.sync_buttons(conn);
+                let req_id = id.clone();
                 let client = self.daemon.clone();
                 cx.spawn(async move |this, cx| {
                     let res = cx
@@ -1025,9 +1071,11 @@ impl AppShell {
                         })
                         .await;
                     let _ = this.update(cx, |shell, cx| {
-                        let ds_id = shell.dial_screen.as_ref().map(|d| d.device_id.clone());
-                        let conn = ds_id.as_deref().is_some_and(|id| shell.is_device_connected(id));
-                        if let Some(ds) = &mut shell.dial_screen {
+                        let conn = shell.is_device_connected(&req_id);
+                        if let Some(ds) = &mut shell.dial_screen
+                            && ds.device_id == req_id
+                            && ds.selected_profile == Some(p)
+                        {
                             match res {
                                 Ok(st) => {
                                     ds.dial_choice = st.mode;
@@ -1074,6 +1122,7 @@ impl AppShell {
                 }
                 let (Some(profile), Some(mode)) = (ds.selected_profile, ds.dial_choice) else { return };
                 ds.busy = true;
+                let req_id = id.clone();
                 let client = self.daemon.clone();
                 cx.spawn(async move |this, cx| {
                     let res = cx
@@ -1091,17 +1140,20 @@ impl AppShell {
                         })
                         .await;
                     let _ = this.update(cx, |shell, cx| {
-                        let ds_id = shell.dial_screen.as_ref().map(|d| d.device_id.clone());
-                        let conn = ds_id.as_deref().is_some_and(|id| shell.is_device_connected(id));
-                        if let Some(ds) = &mut shell.dial_screen {
+                        let conn = shell.is_device_connected(&req_id);
+                        if let Some(ds) = &mut shell.dial_screen
+                            && ds.device_id == req_id
+                        {
                             ds.busy = false;
                             match res {
                                 Ok(wr) => {
                                     let label =
                                         wr.after.mode.map(crate::art::catalog::dial_mode_label).unwrap_or("Unknown");
                                     ds.dial_outcome = Some((format!("Device read back: {label}"), !wr.verified));
-                                    ds.dial_choice = wr.after.mode;
-                                    ds.dial = Some(wr.after);
+                                    if ds.selected_profile == Some(profile) {
+                                        ds.dial_choice = wr.after.mode;
+                                        ds.dial = Some(wr.after);
+                                    }
                                 }
                                 Err(e) => ds.dial_outcome = Some((e.message, true)),
                             }
@@ -1121,6 +1173,7 @@ impl AppShell {
                 }
                 let b = ds.oled_brightness;
                 ds.busy = true;
+                let req_id = id.clone();
                 let client = self.daemon.clone();
                 cx.spawn(async move |this, cx| {
                     let res = cx
@@ -1133,9 +1186,10 @@ impl AppShell {
                         })
                         .await;
                     let _ = this.update(cx, |shell, cx| {
-                        let ds_id = shell.dial_screen.as_ref().map(|d| d.device_id.clone());
-                        let conn = ds_id.as_deref().is_some_and(|id| shell.is_device_connected(id));
-                        if let Some(ds) = &mut shell.dial_screen {
+                        let conn = shell.is_device_connected(&req_id);
+                        if let Some(ds) = &mut shell.dial_screen
+                            && ds.device_id == req_id
+                        {
                             ds.busy = false;
                             match res {
                                 Ok(wr) => {
@@ -1157,6 +1211,7 @@ impl AppShell {
             }
             DialScreenAction::RunCheck => {
                 ds.checking = true;
+                let req_id = id.clone();
                 let client = self.daemon.clone();
                 cx.spawn(async move |this, cx| {
                     let res = cx
@@ -1164,9 +1219,10 @@ impl AppShell {
                         .spawn(async move { client.call_blocking::<Vec<FeatureCheck>>(Some(&id), &Command::CheckRun) })
                         .await;
                     let _ = this.update(cx, |shell, cx| {
-                        let ds_id = shell.dial_screen.as_ref().map(|d| d.device_id.clone());
-                        let conn = ds_id.as_deref().is_some_and(|id| shell.is_device_connected(id));
-                        if let Some(ds) = &mut shell.dial_screen {
+                        let conn = shell.is_device_connected(&req_id);
+                        if let Some(ds) = &mut shell.dial_screen
+                            && ds.device_id == req_id
+                        {
                             ds.checking = false;
                             match res {
                                 Ok(checks) => {
@@ -1201,6 +1257,7 @@ impl AppShell {
             }
             DeviceInfoAction::RunChecks => {
                 let id = di.device_id.clone();
+                let req_id = id.clone();
                 di.checking = true;
                 let client = self.daemon.clone();
                 cx.spawn(async move |this, cx| {
@@ -1209,7 +1266,9 @@ impl AppShell {
                         .spawn(async move { client.call_blocking::<Vec<FeatureCheck>>(Some(&id), &Command::CheckRun) })
                         .await;
                     let _ = this.update(cx, |shell, cx| {
-                        if let Some(di) = &mut shell.device_info {
+                        if let Some(di) = &mut shell.device_info
+                            && di.device_id == req_id
+                        {
                             di.checking = false;
                             match res {
                                 Ok(checks) => {
@@ -1413,20 +1472,7 @@ impl Render for AppShell {
                 .child("Desk"),
         );
 
-        let dev_tabs: Vec<(String, String, bool)> = {
-            let mut v = Vec::new();
-            for info in &self.pipe_devices {
-                v.push((info.id.clone(), short_name(&info.name).to_string(), info.support == Support::Experimental));
-            }
-            if let Some(st) = &self.status {
-                for d in &st.devices {
-                    if !v.iter().any(|(id, _, _)| id == &d.id) {
-                        v.push((d.id.clone(), short_name(&d.name).to_string(), false));
-                    }
-                }
-            }
-            v
-        };
+        let dev_tabs = self.ordered_device_tabs();
 
         for (idx, (id, label, is_exp)) in dev_tabs.iter().enumerate() {
             let is_on = self.active_tab == ActiveTab::Device(id.clone());
@@ -1693,6 +1739,7 @@ impl Render for AppShell {
                                     .px(px(10.0))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         let _ = this.store.keep_mine();
+                                        (this.callbacks.on_tray_sync)(&this.store, this.status.as_ref(), cx);
                                         cx.notify();
                                     })),
                             )
@@ -1702,6 +1749,7 @@ impl Render for AppShell {
                                     .px(px(10.0))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         let _ = this.store.reload_from_disk();
+                                        (this.callbacks.on_tray_sync)(&this.store, this.status.as_ref(), cx);
                                         cx.notify();
                                     })),
                             ),

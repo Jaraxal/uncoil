@@ -386,6 +386,39 @@ fn studio_layers_undo_redo_brush_marquee_and_wheel_crosshair(cx: &mut TestAppCon
             assert!(shell.store.can_redo());
             shell.handle_studio_action(StudioAction::Redo, cx);
 
+            // Marquee, ArrangeMove, ResetArrangement, and SetWheelCenter each record undo steps
+            let before_marquee = match &shell.store.config.effect {
+                Effect::Studio { layers } => layers[shell.studio.selected].mask.clone(),
+                _ => Mask::All,
+            };
+            shell.handle_studio_action(
+                StudioAction::Preview(LightingAction::MarqueeLights(subset.clone(), MarqueeMode::Replace)),
+                cx,
+            );
+            shell.handle_studio_action(StudioAction::Undo, cx);
+            let after_marquee_undo = match &shell.store.config.effect {
+                Effect::Studio { layers } => layers[shell.studio.selected].mask.clone(),
+                _ => Mask::All,
+            };
+            assert_eq!(after_marquee_undo, before_marquee);
+
+            shell.handle_studio_action(
+                StudioAction::Preview(LightingAction::ArrangeMove(
+                    "razer-blackwidow-v4-pro-75".into(),
+                    2.0,
+                    1.0,
+                    false,
+                )),
+                cx,
+            );
+            assert!(!shell.store.config.desk.is_empty());
+            shell.handle_studio_action(StudioAction::Preview(LightingAction::ResetArrangement), cx);
+            assert!(shell.store.config.desk.is_empty());
+            shell.handle_studio_action(StudioAction::Undo, cx);
+            assert!(!shell.store.config.desk.is_empty());
+            shell.handle_studio_action(StudioAction::Undo, cx);
+            assert!(shell.store.config.desk.is_empty());
+
             // Delete layer
             let before_del = match &shell.store.config.effect {
                 Effect::Studio { layers } => layers.len(),
@@ -560,4 +593,82 @@ fn accesskit_tree_exposes_roles_and_labels_across_views(cx: &mut TestAppContext)
         assert!(json.contains("\"Switch\""), "missing Switch role on settings view");
     });
     let _: Pixels = px(0.0);
+}
+
+#[gpui::test]
+fn tab_shortcuts_match_visual_tab_order(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (ent, vcx) = temp_shell(&dir, cx);
+
+    vcx.update(|_, cx| {
+        ent.update(cx, |s, cx| {
+            // Deliberately non-alphabetical so connected_ids() would reorder them.
+            s.pipe_devices = vec![
+                DeviceInfo {
+                    id: "z-mouse".into(),
+                    name: "Z Mouse".into(),
+                    kind: Kind::Mouse,
+                    product_id: 0x0001,
+                    connection: "usb".into(),
+                    features: vec![],
+                    hw_effect: None,
+                    support: uncoil_core::device::Support::Supported,
+                },
+                DeviceInfo {
+                    id: "m-board".into(),
+                    name: "M Board".into(),
+                    kind: Kind::Keyboard,
+                    product_id: 0x0002,
+                    connection: "usb".into(),
+                    features: vec![],
+                    hw_effect: None,
+                    support: uncoil_core::device::Support::Supported,
+                },
+            ];
+            s.status = Some(Status {
+                pid: 1234,
+                version: "0.1.0".into(),
+                started_unix: 0,
+                updated_unix: 0,
+                display: "test".into(),
+                level: 1.0,
+                devices: vec![
+                    uncoil_core::config::DeviceStatus {
+                        id: "a-extra".into(),
+                        name: "A Extra".into(),
+                        product_id: 0x0003,
+                        connection: "usb".into(),
+                        fps: 60.0,
+                        busy_retries: 0,
+                        errors: 0,
+                    },
+                    uncoil_core::config::DeviceStatus {
+                        id: "m-board".into(),
+                        name: "M Board".into(),
+                        product_id: 0x0002,
+                        connection: "usb".into(),
+                        fps: 60.0,
+                        busy_retries: 0,
+                        errors: 0,
+                    },
+                ],
+                memory_bytes: 0,
+                cpu_percent: 0.0,
+                exe_bytes: 0,
+                conflicts: Vec::new(),
+                unknown_devices: Vec::new(),
+                openrgb: uncoil_core::ipc::OpenRgbStatus::default(),
+            });
+
+            assert_eq!(s.ordered_device_ids(), vec!["z-mouse", "m-board", "a-extra"]);
+            s.select_tab_index(0, cx);
+            assert_eq!(s.active_tab, ActiveTab::Desk);
+            s.select_tab_index(1, cx);
+            assert_eq!(s.active_tab, ActiveTab::Device("z-mouse".into()));
+            s.select_tab_index(2, cx);
+            assert_eq!(s.active_tab, ActiveTab::Device("m-board".into()));
+            s.select_tab_index(3, cx);
+            assert_eq!(s.active_tab, ActiveTab::Device("a-extra".into()));
+        });
+    });
 }

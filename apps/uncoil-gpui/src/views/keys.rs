@@ -542,7 +542,7 @@ pub fn render_keys_view(
                 },
             ));
 
-        let mut list = div().flex().flex_col().gap(px(4.0)).max_h(px(260.0)).overflow_hidden();
+        let mut list = div().id("keys-action-list").flex().flex_col().gap(px(4.0)).max_h(px(260.0)).overflow_y_scroll();
         let mut last_group = "";
         for (idx, opt) in filtered.into_iter().enumerate() {
             if opt.group != last_group {

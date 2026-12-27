@@ -249,7 +249,7 @@ fn reload_open_window_config(cx: &mut App) {
     let maybe_win = cx.global::<RuntimeState>().window;
     if let Some(win) = maybe_win {
         let _ = win.update(cx, |shell, _, cx| {
-            let _ = shell.store.reload_from_disk();
+            let _ = shell.store.reload_if_clean_or_flag_conflict();
             cx.notify();
         });
     }
