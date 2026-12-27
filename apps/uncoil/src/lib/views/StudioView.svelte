@@ -5,6 +5,7 @@
 	import { ms } from '#lib/motion.ts';
 	import Workspace from '#lib/components/Workspace.svelte';
 	import { pageTitle } from '#lib/pages.ts';
+	import { getDeviceNames } from '#lib/api.ts';
 	import { shortName } from '#lib/daemon.svelte.ts';
 	import DeskPreview, { type Hit } from '#lib/components/DeskPreview.svelte';
 	import EffectSettings from '#lib/components/EffectSettings.svelte';
@@ -18,7 +19,11 @@
 	let { config }: { config: Config } = $props();
 
 	const preview = createPreview(() => config);
-	onMount(() => preview.start());
+	let deviceNames = $state<Record<string, string>>({});
+	onMount(() => {
+		void getDeviceNames().then((names) => { deviceNames = names; }).catch(() => {});
+		return preview.start();
+	});
 
 	const studio = $derived(config.effect.kind === 'studio' ? (config.effect as StudioEffect) : null);
 	let selected = $state(0);
@@ -59,7 +64,11 @@
 	}
 
 	// ---- masks -------------------------------------------------------------------------------------
-	const deviceName = (id: string) => { const n = preview.state.desk.find((d) => d.id === id)?.name; return n ? shortName(n) : id; };
+	function deviceName(id: string) {
+		const name = preview.state.desk.find((d) => d.id === id)?.name
+			?? (Object.hasOwn(deviceNames, id) ? deviceNames[id] : undefined);
+		return name ? shortName(name) : id;
+	}
 	const coverage = (m: Mask) => coverageOf(m, deviceName);
 	/** The Covers choice: older single-device key masks show as Lights. */
 	type Covers = 'all' | 'devices' | 'lights';
@@ -185,19 +194,27 @@
 						/>
 						{#if layer.mask.kind === 'devices'}
 							{@const ids = layer.mask.ids}
-							<div class="devs">
-								{#each preview.state.desk as d (d.id)}
-									<label class="dev"><input type="checkbox" checked={ids.includes(d.id)} onchange={() => toggleDevice(d.id)} />{deviceName(d.id)}</label>
-								{/each}
-							</div>
+							{#if preview.state.desk.length === 0}
+								<p class="note">No devices detected yet.</p>
+							{:else}
+								<div class="devs">
+									{#each preview.state.desk as d (d.id)}
+										<label class="dev"><input type="checkbox" checked={ids.includes(d.id)} onchange={() => toggleDevice(d.id)} />{deviceName(d.id)}</label>
+									{/each}
+								</div>
+							{/if}
 						{:else if picking(layer.mask)}
-							<p class="note">{coverage(layer.mask)}. Click or drag on the desk to add lights on any device; drag from a picked light to remove.</p>
-							<div class="row">
-								{#each preview.state.desk as d (d.id)}
-									<button type="button" class="btn-quiet" onclick={() => selectDevice(d.id)}>All of {deviceName(d.id)}</button>
-								{/each}
-								<button type="button" class="btn-quiet" disabled={!lightsOf(layer.mask).length} onclick={() => layer && (layer.mask = { kind: 'lights', lights: [] })}>Clear</button>
-							</div>
+							{#if preview.state.desk.length === 0}
+								<p class="note">No devices detected yet.</p>
+							{:else}
+								<p class="note">{coverage(layer.mask)}. Click or drag on the desk to add lights on any device; drag from a picked light to remove.</p>
+								<div class="row">
+									{#each preview.state.desk as d (d.id)}
+										<button type="button" class="btn-quiet" onclick={() => selectDevice(d.id)}>All of {deviceName(d.id)}</button>
+									{/each}
+									<button type="button" class="btn-quiet" disabled={!lightsOf(layer.mask).length} onclick={() => layer && (layer.mask = { kind: 'lights', lights: [] })}>Clear</button>
+								</div>
+							{/if}
 						{/if}
 					</div>
 
