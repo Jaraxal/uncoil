@@ -9,10 +9,9 @@ may change config and device-file formats; such changes are called out under **C
 
 ### Added
 
-- **Audio meter options and device-scoped Studio bounds.** The audio meter now supports `origin` (`left` or
+- **Audio meter options.** The audio meter now supports `origin` (`left` or
   `center`), `palette` (`meter`, `single` with `color`, or `rainbow`), and `background` (`transparent`,
-  `off`, or `color` with `background_color`), with matching controls in Effect settings. Studio layers masked
-  to devices or keys now measure against the targeted devices' bounds instead of the whole desk.
+  `off`, or `color` with `background_color`), with matching controls in Effect settings.
 - **Leave a PC device to its own software.** On the app's PC page, choose a device and pick "Leave it to its
   own software" (it lands in `openrgb.live.exclude`; "Light it again" undoes it). Besides no longer sending it
   frames, uncoil's OpenRGB now turns off any detector whose name the exclusion matches and restarts, so
@@ -45,6 +44,10 @@ may change config and device-file formats; such changes are called out under **C
   only when the daemon connected to OpenRGB, so RAM could be written by both.
 
 ### Changed
+
+- **Device-scoped Studio bounds.** Layers masked to devices or keys use the bounds of the targeted devices.
+  Previously saved masked Audio meter and Fire layers can look different. Fire uses these bounds to set
+  the front edge and flame height.
 
 - **`Kind::Other` default placement.** Soundbars and other `Kind::Other` devices without a saved placement
   now default centred above the keyboard, falling back to `(8.125, -3.0)` when no keyboard is on the desk.
