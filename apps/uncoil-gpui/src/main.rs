@@ -304,6 +304,22 @@ fn spawn_battery_monitor(daemon: DaemonClient, cache: BatteryCache, cx: &mut App
     .detach();
 }
 
+fn single_instance_key() -> String {
+    #[cfg(target_os = "macos")]
+    {
+        let dir = uncoil_core::config::Config::state_dir();
+        if std::fs::create_dir_all(&dir).is_ok() {
+            dir.join("uncoil-gpui.lock").to_string_lossy().into_owned()
+        } else {
+            std::env::temp_dir().join("uncoil-gpui.lock").to_string_lossy().into_owned()
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        "io.github.justinthevoid.uncoil.gpui".to_string()
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let start_in_tray = args.iter().any(|a| a == TRAY_ARG);
@@ -312,7 +328,7 @@ fn main() {
     let _instance_guard = if allow_multiple {
         None
     } else {
-        match single_instance::SingleInstance::new("io.github.justinthevoid.uncoil.gpui") {
+        match single_instance::SingleInstance::new(&single_instance_key()) {
             Ok(inst) if inst.is_single() => Some(inst),
             Ok(_) => return,
             Err(_) => None,
@@ -374,4 +390,28 @@ fn main() {
             open_or_focus_main_window(cx);
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::single_instance_key;
+
+    #[test]
+    fn single_instance_key_is_absolute_lock_file_on_macos() {
+        let key = single_instance_key();
+        #[cfg(target_os = "macos")]
+        {
+            let path = std::path::Path::new(&key);
+            assert!(path.is_absolute(), "expected absolute lock path on macOS, got {key}");
+            assert_eq!(
+                path.file_name().and_then(|n| n.to_str()),
+                Some("uncoil-gpui.lock"),
+                "expected lock file named uncoil-gpui.lock, got {key}"
+            );
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            assert_eq!(key, "io.github.justinthevoid.uncoil.gpui");
+        }
+    }
 }
