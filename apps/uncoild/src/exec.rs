@@ -39,8 +39,10 @@ use uncoil_core::ipc::{
 };
 use uncoil_core::proto::{self, query_ok, query_read, DeviceMode, QueryOnceError, Report, Transport};
 
-/// Profiles a request may name (onboard profiles are numbered from 1; Huntsman V3 Pro LP TKL 8KHz keeps 6).
-pub const MAX_PROFILES: u8 = 6;
+/// Keymap and dial commands retain their original profile range.
+pub const MAX_PROFILES: u8 = 5;
+/// Actuation also checks that the requested profile exists on the keyboard.
+const MAX_ACTUATION_PROFILES: u8 = 6;
 
 /// What the renderer must do with the lighting after a command.
 #[derive(Debug, Clone, PartialEq)]
@@ -327,8 +329,15 @@ pub fn run(
         bail!("this writes {}'s onboard memory; repeat with write=true (CLI: --write)", def.name);
     }
     if let Some(p) = profile_of(cmd) {
-        if !(1..=MAX_PROFILES).contains(&p) {
-            bail!("profile {p} does not exist (profiles are 1 to {MAX_PROFILES})");
+        let max = match cmd {
+            Command::ActuationGet(_)
+            | Command::ActuationDump(_)
+            | Command::ActuationSet(_)
+            | Command::ActuationReset(_) => MAX_ACTUATION_PROFILES,
+            _ => MAX_PROFILES,
+        };
+        if !(1..=max).contains(&p) {
+            bail!("profile {p} does not exist (profiles are 1 to {max})");
         }
     }
     for f in policy.gated {
@@ -1846,11 +1855,17 @@ mod tests {
         let hm = huntsman();
         let mut dev = FakeDevice::keyboard();
         let j = Journal { path: None };
+        for p in [0, 6, 7, 255] {
+            for command in [
+                cmd("keymap.get", json!({"key": "P", "profile": p})),
+                cmd("keymap.set", json!({"key": "P", "profile": p, "function": "key C", "write": true})),
+                cmd("dial.set", json!({"mode": "ZOOM", "profile": p, "write": true})),
+            ] {
+                let e = go(&mut dev, &def, 0x1F, &command, &j).unwrap_err();
+                assert!(e.to_string().contains("profiles are 1 to 5"), "{e}");
+            }
+        }
         for p in [0, 7, 255] {
-            let e = go(&mut dev, &def, 0x1F, &cmd("keymap.get", json!({"key": "P", "profile": p})), &j).unwrap_err();
-            assert!(e.to_string().contains("profiles are 1 to 6"), "{e}");
-            let set = cmd("dial.set", json!({"mode": "ZOOM", "profile": p, "write": true}));
-            assert!(go(&mut dev, &def, 0x1F, &set, &j).is_err());
             for act_cmd in [
                 cmd("actuation.dump", json!({"profile": p})),
                 cmd("actuation.get", json!({"key": "A", "profile": p})),
@@ -1862,6 +1877,17 @@ mod tests {
             }
         }
         assert!(dev.sent().is_empty());
+    }
+
+    #[test]
+    fn actuation_allows_profile_six_when_the_keyboard_reports_it() {
+        let def = huntsman();
+        let mut dev = FakeDevice::for_def(&def);
+        let journal = Journal { path: None };
+        let command = cmd("actuation.dump", json!({"profile": 6}));
+        let dump: ActuationDump = from_raw(go(&mut dev, &def, 0x1F, &command, &journal).unwrap().result).unwrap();
+        assert_eq!(dump.profile, 6);
+        assert!(dump.profiles.contains(&6));
     }
 
     #[test]
