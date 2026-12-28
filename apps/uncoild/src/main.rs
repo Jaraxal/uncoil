@@ -52,7 +52,6 @@ const STATUS_EVERY: Duration = Duration::from_secs(2);
 const TICK: Duration = Duration::from_millis(33);
 /// How often a device whose prepare keeps failing is tried again (each try holds the shared device lock).
 const PREPARE_RETRY: Duration = Duration::from_secs(1);
-const PREPARE_RETRY_MAX: Duration = Duration::from_secs(15);
 const MAX_TRANSIENT_IO_ERRORS: u32 = 3;
 const OPEN_RETRY: Duration = Duration::from_secs(5);
 const OPEN_RETRY_MAX: Duration = Duration::from_secs(30);
@@ -110,6 +109,9 @@ impl Shared {
     }
 
     fn open_failed(&self, path: CString, name: &str, pid: u16, error: &anyhow::Error) {
+        if uncoil_hid::guard::is_busy(error) {
+            return;
+        }
         let mut failures = self.open_failed.lock().unwrap();
         let next = failures.entry(path).or_insert_with(|| {
             let message = transport::annotate_hid_message(&format!("{error:#}"));
@@ -373,6 +375,7 @@ fn main() -> Result<()> {
             log::line(&format!("display {}", state.as_str()));
         }
         if woke {
+            shared.open_failed.lock().unwrap().clear();
             shared.wake.fetch_add(1, Ordering::Relaxed);
         }
         let target = match ds {
@@ -507,9 +510,9 @@ fn spawn_renderer(shared: Arc<Shared>, dev: LiveDevice) {
             let mut hw_dark = false;
             // following the display with the firmware effect failed (logged once until it works again)
             let mut hw_failing = false;
-            // After a wake, start with a short retry and back off if the device still cannot answer.
+            // Keep trying every second so a mouse that wakes after the display gets its lighting promptly.
             let mut needs_prepare = false;
-            let mut prepare_retry = pace::Backoff::new(PREPARE_RETRY, PREPARE_RETRY_MAX);
+            let mut prepare_retry = pace::Backoff::new(PREPARE_RETRY, PREPARE_RETRY);
             let mut io_errors = 0u32;
             let mut frame_retry_at = None;
             let mut last_ping = Instant::now();
@@ -602,10 +605,7 @@ fn spawn_renderer(shared: Arc<Shared>, dev: LiveDevice) {
                 let level = shared.level();
                 let dark = level <= 0.0;
                 let scene = cfg.effect.is_still().then_some(pace::Scene { config: g, look, desk: dg, level });
-                if !needs_prepare
-                    && (hw.is_some() || !streams || (dark && dark_frames >= 3))
-                    && last_ping.elapsed() >= Duration::from_secs(2)
-                {
+                if !needs_prepare && (hw.is_some() || !streams) && last_ping.elapsed() >= Duration::from_secs(2) {
                     // These endpoints have no frames to reveal a disconnect.
                     last_ping = Instant::now();
                     match dev.query(&uncoil_core::proto::get_device_mode(dev.tid())) {

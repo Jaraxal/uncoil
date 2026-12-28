@@ -238,6 +238,19 @@ mod tests {
     }
 
     #[test]
+    fn wake_preparation_stays_at_the_initial_retry_interval() {
+        let mut now = Instant::now();
+        let interval = crate::PREPARE_RETRY;
+        let mut retry = Backoff::new(interval, interval);
+        for _ in 0..20 {
+            assert!(retry.due(now));
+            retry.fail(now);
+            assert!(!retry.due(now + interval - MS));
+            now += interval;
+        }
+    }
+
+    #[test]
     fn with_notices_the_bus_is_listed_once_a_minute_and_after_a_change() {
         let t0 = Instant::now();
         let mut r = Rescan::new(true);

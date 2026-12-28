@@ -94,8 +94,10 @@ may change config and device-file formats; such changes are called out under **C
 ### Fixed
 
 - **Device recovery.** Preparing one device no longer blocks the daemon loop. The daemon backs off
-  when a device fails to open or wake, retries transient HID timeouts, and paces wireless lighting by
-  the receiver's configured reply delay.
+  when a device fails to open and retries transient HID timeouts. A wake clears open backoff and
+  devices already connected retry preparation every second. Wireless lighting follows the receiver's
+  configured reply delay, so the Naga V3 Pro runs at up to about 10 fps over its receiver.
+- **Unknown devices.** The Barracuda V2 Pro (`0x0592`) no longer appears in the unknown-device list.
 - **macOS display wake.** Brief display-off readings no longer force devices to prepare again.
   Confirmed system wakes still refresh devices.
 
