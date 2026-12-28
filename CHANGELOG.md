@@ -25,6 +25,12 @@ may change config and device-file formats; such changes are called out under **C
 
 ### Added
 
+- **Saved looks.** Save the desk's lighting under a name on the app's new Looks page, and put it back with one
+  click, from the tray menu or with `uncoil look NAME`.
+  - A look can switch on by itself while a game or app is in front, and the desk goes back to what it had
+    afterwards (Windows only for now). uncoil reads the name of the program in front, and only while a look
+    names a program.
+  - Share a look as a small file, or open one somebody sent you. Your programs are not in the file.
 - **One installer for everything on Windows.** `uncoil-<version>-x64-setup.exe` now sets up the lighting
   daemon, the desktop app and the `uncoil` command line with one administrator prompt, and starts the lights.
   Running a newer one updates all three and keeps your install options (an `uncoil-openrgb` task stays as it
