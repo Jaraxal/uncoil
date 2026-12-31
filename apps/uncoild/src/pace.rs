@@ -15,10 +15,20 @@ const SETTLE: Duration = Duration::from_millis(500);
 /// An unchanged frame is sent again this often: the device may have been reset meanwhile, and sending is
 /// also how the daemon notices that it is gone.
 const REFRESH: Duration = Duration::from_secs(1);
-/// How often an awake wireless receiver is checked while the display is on.
-const WIRELESS_CHECK: Duration = Duration::from_secs(5);
-/// How often an asleep wireless receiver is checked while the display is on.
+/// Stay silent while user input is active; only check an awake wireless receiver after this much idle time.
+const WIRELESS_IDLE_BEFORE_CHECK: Duration = Duration::from_secs(30);
+/// How often an awake wireless receiver is checked once the user is idle (or idle time is unavailable).
+const WIRELESS_CHECK: Duration = Duration::from_secs(15);
+/// How often an asleep wireless receiver is checked initially while the display is on.
 const WIRELESS_WAKE_CHECK: Duration = Duration::from_secs(2);
+/// Number of asleep timeouts before slowing wake polling from 2 s to 5 s.
+const WIRELESS_WAKE_FAST_POLLS: u32 = 15;
+/// How often a wireless receiver is checked after prolonged sleep.
+const WIRELESS_LONG_SLEEP_CHECK: Duration = Duration::from_secs(5);
+/// Idle-time boundary whose falling edge counts as resumed user activity while asleep.
+const WIRELESS_ACTIVITY_THRESHOLD: Duration = Duration::from_secs(2);
+/// Minimum gap before an activity-triggered wake probe fires after the previous probe.
+const WIRELESS_WAKE_MIN_GAP: Duration = Duration::from_millis(500);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Look {
@@ -130,22 +140,46 @@ pub enum WirelessEvent {
 /// Tracks whether a wireless device behind a dongle has gone to sleep or woken up while the display is on.
 pub struct WirelessWatch {
     asleep: bool,
+    asleep_polls: u32,
+    wake_requested: bool,
+    prev_idle: Option<Duration>,
     checked_at: Option<Instant>,
 }
 
 impl WirelessWatch {
     /// Start awake after a successful prepare on open.
     pub fn new(now: Instant) -> Self {
-        Self { asleep: false, checked_at: Some(now) }
+        Self { asleep: false, asleep_polls: 0, wake_requested: false, prev_idle: None, checked_at: Some(now) }
     }
 
     pub fn is_asleep(&self) -> bool {
         self.asleep
     }
 
-    pub fn due(&self, now: Instant) -> bool {
-        let interval = if self.asleep { WIRELESS_WAKE_CHECK } else { WIRELESS_CHECK };
-        self.checked_at.is_none_or(|t| now.saturating_duration_since(t) >= interval)
+    pub fn due(&mut self, now: Instant, idle: Option<Duration>) -> bool {
+        let resumed = matches!(
+            (self.prev_idle, idle),
+            (Some(prev), Some(cur)) if prev >= WIRELESS_ACTIVITY_THRESHOLD && cur < WIRELESS_ACTIVITY_THRESHOLD
+        );
+        self.prev_idle = idle;
+        if !self.asleep {
+            if idle.is_some_and(|d| d < WIRELESS_IDLE_BEFORE_CHECK) {
+                return false;
+            }
+            return self.checked_at.is_none_or(|t| now.saturating_duration_since(t) >= WIRELESS_CHECK);
+        }
+        if resumed {
+            self.wake_requested = true;
+            self.asleep_polls = 0;
+        }
+        let since = self.checked_at.map_or(Duration::MAX, |t| now.saturating_duration_since(t));
+        if self.wake_requested && since >= WIRELESS_WAKE_MIN_GAP {
+            self.wake_requested = false;
+            return true;
+        }
+        let interval =
+            if self.asleep_polls < WIRELESS_WAKE_FAST_POLLS { WIRELESS_WAKE_CHECK } else { WIRELESS_LONG_SLEEP_CHECK };
+        since >= interval
     }
 
     /// Push the next check back after a busy lock or inconclusive attempt.
@@ -156,13 +190,20 @@ impl WirelessWatch {
     /// Record the reply status from a `00/84` probe.
     pub fn note(&mut self, status: Status, now: Instant) -> WirelessEvent {
         self.checked_at = Some(now);
+        self.wake_requested = false;
         match status {
             Status::Timeout if !self.asleep => {
                 self.asleep = true;
+                self.asleep_polls = 1;
                 WirelessEvent::Slept
+            }
+            Status::Timeout => {
+                self.asleep_polls = self.asleep_polls.saturating_add(1);
+                WirelessEvent::None
             }
             Status::Ok if self.asleep => {
                 self.asleep = false;
+                self.asleep_polls = 0;
                 WirelessEvent::Woke
             }
             _ => WirelessEvent::None,
@@ -172,6 +213,9 @@ impl WirelessWatch {
     /// Reset to awake after a display wake, successful prepare, or direct control-pipe lighting command.
     pub fn mark_awake(&mut self, now: Instant) {
         self.asleep = false;
+        self.asleep_polls = 0;
+        self.wake_requested = false;
+        self.prev_idle = None;
         self.checked_at = Some(now);
     }
 }
@@ -262,41 +306,78 @@ mod tests {
     #[test]
     fn wireless_watch_tracks_sleep_and_wake_cadence() {
         let t0 = Instant::now();
+        let active = Some(100 * MS);
+        let idle = Some(30_000 * MS);
         let mut w = WirelessWatch::new(t0);
         assert!(!w.is_asleep());
-        assert!(!w.due(t0 + 4999 * MS));
-        assert!(w.due(t0 + 5000 * MS));
 
-        // transient statuses do not toggle sleep state
-        assert_eq!(w.note(Status::Busy, t0 + 5000 * MS), WirelessEvent::None);
-        assert!(!w.is_asleep());
-        assert!(!w.due(t0 + 9999 * MS));
-        assert_eq!(w.note(Status::New, t0 + 10_000 * MS), WirelessEvent::None);
-        assert!(!w.is_asleep());
-        assert_eq!(w.note(Status::Ok, t0 + 15_000 * MS), WirelessEvent::None);
-        w.defer(t0 + 15_500 * MS);
-        assert!(!w.due(t0 + 20_499 * MS));
+        // active user: never polls even well past the idle interval
+        assert!(!w.due(t0 + 15_000 * MS, active));
+        assert!(!w.due(t0 + 120_000 * MS, Some(29_999 * MS)));
 
-        // timeout transitions to asleep once and switches to 2 s polling
-        assert_eq!(w.note(Status::Timeout, t0 + 20_500 * MS), WirelessEvent::Slept);
+        // idle user: polls every 15 s; transient statuses do not mark asleep
+        assert!(!w.due(t0 + 14_999 * MS, idle));
+        assert!(w.due(t0 + 15_000 * MS, idle));
+        assert_eq!(w.note(Status::Busy, t0 + 15_000 * MS), WirelessEvent::None);
+        assert!(!w.is_asleep());
+        assert!(!w.due(t0 + 29_999 * MS, idle));
+        assert!(w.due(t0 + 30_000 * MS, idle));
+        assert_eq!(w.note(Status::New, t0 + 30_000 * MS), WirelessEvent::None);
+        assert!(!w.is_asleep());
+        assert_eq!(w.note(Status::Ok, t0 + 45_000 * MS), WirelessEvent::None);
+        w.defer(t0 + 45_500 * MS);
+        assert!(!w.due(t0 + 60_499 * MS, idle));
+        assert!(w.due(t0 + 60_500 * MS, idle));
+
+        // timeout transitions to asleep once and polls every 2 s for WIRELESS_WAKE_FAST_POLLS timeouts
+        assert_eq!(w.note(Status::Timeout, t0 + 60_500 * MS), WirelessEvent::Slept);
         assert!(w.is_asleep());
-        assert!(!w.due(t0 + 22_499 * MS));
-        assert!(w.due(t0 + 22_500 * MS));
-        assert_eq!(w.note(Status::Timeout, t0 + 22_500 * MS), WirelessEvent::None);
-        assert_eq!(w.note(Status::Busy, t0 + 24_500 * MS), WirelessEvent::None);
+        let mut t = t0 + 60_500 * MS;
+        for _ in 1..WIRELESS_WAKE_FAST_POLLS {
+            assert!(!w.due(t + 1999 * MS, idle));
+            assert!(w.due(t + 2000 * MS, idle));
+            t += 2000 * MS;
+            assert_eq!(w.note(Status::Timeout, t), WirelessEvent::None);
+        }
+        // after prolonged sleep, cadence relaxes to 5 s
+        assert!(!w.due(t + 4999 * MS, idle));
+        assert!(w.due(t + 5000 * MS, idle));
+
+        // activity falling edge while asleep latches wake_requested and fires after the 500 ms minimum gap
+        assert_eq!(w.note(Status::Timeout, t + 5000 * MS), WirelessEvent::None);
+        t += 5000 * MS;
+        assert!(!w.due(t + 200 * MS, active));
+        assert!(!w.due(t + 499 * MS, active));
+        assert!(w.due(t + 500 * MS, active));
+        assert_eq!(w.note(Status::Timeout, t + 500 * MS), WirelessEvent::None);
+        t += 500 * MS;
+        // staying active does not tight-loop; fast 2 s cadence resumes after the wake edge
+        assert!(!w.due(t + 600 * MS, active));
+        assert!(!w.due(t + 1999 * MS, active));
+        assert!(w.due(t + 2000 * MS, active));
+        assert_eq!(w.note(Status::Busy, t + 2000 * MS), WirelessEvent::None);
         assert!(w.is_asleep());
 
-        // ok while asleep transitions back to awake and restores 5 s cadence
-        assert_eq!(w.note(Status::Ok, t0 + 26_500 * MS), WirelessEvent::Woke);
-        assert!(!w.is_asleep());
-        assert!(!w.due(t0 + 31_499 * MS));
-        assert!(w.due(t0 + 31_500 * MS));
+        // falling edge when >= 500 ms already elapsed fires immediately
+        t += 2000 * MS;
+        assert!(!w.due(t + 500 * MS, idle));
+        assert!(w.due(t + 600 * MS, active));
 
-        // mark_awake clears asleep and resets the 5 s interval
-        assert_eq!(w.note(Status::Timeout, t0 + 31_500 * MS), WirelessEvent::Slept);
-        w.mark_awake(t0 + 32_000 * MS);
+        // ok while asleep transitions back to awake and returns to idle-gated state
+        assert_eq!(w.note(Status::Ok, t + 600 * MS), WirelessEvent::Woke);
         assert!(!w.is_asleep());
-        assert!(!w.due(t0 + 36_999 * MS));
-        assert!(w.due(t0 + 37_000 * MS));
+        assert!(!w.due(t + 60_000 * MS, active));
+        assert!(w.due(t + 60_000 * MS, idle));
+
+        // mark_awake clears asleep, wake_requested, and prev_idle state
+        assert_eq!(w.note(Status::Timeout, t + 60_000 * MS), WirelessEvent::Slept);
+        w.mark_awake(t + 61_000 * MS);
+        assert!(!w.is_asleep());
+        assert!(!w.due(t + 75_999 * MS, idle));
+        assert!(w.due(t + 76_000 * MS, idle));
+        assert!(!w.due(t + 90_000 * MS, active));
+
+        // idle = None falls back to 15 s awake polling
+        assert!(w.due(t + 76_000 * MS, None));
     }
 }

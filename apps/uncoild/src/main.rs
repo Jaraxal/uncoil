@@ -517,30 +517,35 @@ fn spawn_renderer(shared: Arc<Shared>, mut dev: LiveDevice) {
                     }
                 }
                 if !dark && !needs_prepare {
-                    if let Some(wl) = wireless.as_mut().filter(|wl| wl.due(start)) {
-                        match dev.ask(&uncoil_core::proto::get_device_mode(dev.tid())) {
-                            Ok(st) => match wl.note(st, Instant::now()) {
-                                pace::WirelessEvent::Slept => {
-                                    shown.forget();
-                                    log::line(&format!("{} is asleep or unavailable; pausing lighting", dev.def.name));
-                                }
-                                pace::WirelessEvent::Woke => {
-                                    log::line(&format!("{} woke; restoring lighting", dev.def.name));
-                                    if hw.is_some() {
-                                        hw_dark = true;
-                                        hw_failing = false;
-                                    } else if streams {
-                                        needs_prepare = true;
+                    if let Some(wl) = wireless.as_mut() {
+                        if wl.due(start, uncoil_hid::idle::since_last_input()) {
+                            match dev.ask(&uncoil_core::proto::get_device_mode(dev.tid())) {
+                                Ok(st) => match wl.note(st, Instant::now()) {
+                                    pace::WirelessEvent::Slept => {
+                                        shown.forget();
+                                        log::line(&format!(
+                                            "{} is asleep or unavailable; pausing lighting",
+                                            dev.def.name
+                                        ));
                                     }
+                                    pace::WirelessEvent::Woke => {
+                                        log::line(&format!("{} woke; restoring lighting", dev.def.name));
+                                        if hw.is_some() {
+                                            hw_dark = true;
+                                            hw_failing = false;
+                                        } else if streams {
+                                            needs_prepare = true;
+                                        }
+                                    }
+                                    pace::WirelessEvent::None => {}
+                                },
+                                Err(e) if uncoil_hid::guard::is_busy(&e) => {
+                                    wl.defer(Instant::now());
                                 }
-                                pace::WirelessEvent::None => {}
-                            },
-                            Err(e) if uncoil_hid::guard::is_busy(&e) => {
-                                wl.defer(Instant::now());
-                            }
-                            Err(e) => {
-                                log::line(&format!("lost {} ({e:#})", dev.def.name));
-                                break;
+                                Err(e) => {
+                                    log::line(&format!("lost {} ({e:#})", dev.def.name));
+                                    break;
+                                }
                             }
                         }
                     }

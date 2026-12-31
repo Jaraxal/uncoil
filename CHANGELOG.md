@@ -100,9 +100,11 @@ may change config and device-file formats; such changes are called out under **C
   numpad) for both session effects and onboard writes (with partial-failure journaling).
 - **Wireless lighting recovers after mouse idle sleep.** When a mouse behind a dongle slept while the
   display stayed on, it could drop out of session lighting and stay on its onboard effect after waking
-  because the dongle stayed connected. While the display is on, `uncoild` now checks `00/84` every 5 s
-  (never while the display is off), pauses lighting on `0x04` timeout (checking every 2 s), and re-prepares
-  software lighting or re-applies session firmware effects once the mouse answers ok again.
+  because the dongle stayed connected. While the display is on, `uncoild` now uses idle-gated `00/84`
+  checks (silent during active input and while the display is off; every 15 s after 30 s idle), pauses
+  lighting on `0x04` timeout (polling every 2 s, relaxing to 5 s during prolonged sleep, and immediately when
+  input resumes), and re-prepares software lighting or re-applies session firmware effects once the mouse
+  answers ok again.
 - **A device that missed the switch to custom frames is prepared again.** Preparing a device sends the
   custom-frame effect once, but its answer was never checked, and the one reply it read came 2 ms after the
   request, when the device may still show the previous command's "ok". A lost or busy effect left the device

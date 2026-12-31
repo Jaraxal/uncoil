@@ -264,8 +264,8 @@ so device files can specify `leds = [0x01, 0x04, 0x05]` in `[hw_effects]` to sen
 - **The HyperSpeed dongle answers `0x04`** while the mouse is on its cable or asleep; treat that as
   "not here yet". Wireless mice behind a dongle can exit session lighting (`0F/02 0x08` and session firmware
   effects) after idle sleep or power-off while the dongle stays enumerated on USB; while the display is on,
-  `uncoild` checks `00/84` and re-prepares lighting when the answer transitions from `0x04` (timeout) back to
-  `0x02` (ok).
+  `uncoild` uses idle-gated `00/84` checks (no probes during active use) and re-prepares lighting when the
+  answer transitions from `0x04` (timeout) back to `0x02` (ok).
 - **OpenRGB 1.0's SDK server** accepted per-LED updates for these devices but never pushed them to the
   hardware, leaving animations frozen; uncoil drives Razer devices directly.
 - **Mice echo layer 0** in key-mapping replies even for Hypershift requests (OpenSynapse saw the same on the
