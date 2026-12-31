@@ -93,6 +93,16 @@ may change config and device-file formats; such changes are called out under **C
 
 ### Fixed
 
+- **Firmware effects on multi-zone mice like the Razer Naga V3 Pro.** Device definitions now support
+  `leds = [...]` in `[hw_effects]` so `0F/02` firmware effects are sent to every lighting region instead of
+  only a single LED id. The Naga V3 Pro (firmware 1.01) answers ok to `0F/02` on whole-device LED `0x00`
+  without changing any zone, so it now targets LEDs `0x01`, `0x04`, and `0x05` (scroll wheel, logo, and
+  numpad) for both session effects and onboard writes (with partial-failure journaling).
+- **Wireless lighting recovers after mouse idle sleep.** When a mouse behind a dongle slept while the
+  display stayed on, it could drop out of session lighting and stay on its onboard effect after waking
+  because the dongle stayed connected. While the display is on, `uncoild` now checks `00/84` every 5 s
+  (never while the display is off), pauses lighting on `0x04` timeout (checking every 2 s), and re-prepares
+  software lighting or re-applies session firmware effects once the mouse answers ok again.
 - **A device that missed the switch to custom frames is prepared again.** Preparing a device sends the
   custom-frame effect once, but its answer was never checked, and the one reply it read came 2 ms after the
   request, when the device may still show the previous command's "ok". A lost or busy effect left the device

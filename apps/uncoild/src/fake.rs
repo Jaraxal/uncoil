@@ -197,6 +197,8 @@ impl FakeDevice {
             oled_brightness: 100,
             regions: if keyboard {
                 vec![5, 25, 3, 6, 18]
+            } else if def.id == "razer-naga-v3-pro" {
+                vec![4, 25, 3, 1, 1, 1, 25, 3, 1, 1, 5, 25, 3, 1, 1]
             } else if def.has(Feature::Lighting) {
                 vec![1, 25, 3, 1, 1, 4, 25, 3, 1, 1, 10, 25, 3, 1, 11]
             } else {

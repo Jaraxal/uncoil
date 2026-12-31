@@ -463,6 +463,7 @@ fn spawn_renderer(shared: Arc<Shared>, mut dev: LiveDevice) {
             let mut prepare_failing = false;
             let mut last_prepare = Instant::now();
             let mut last_ping = Instant::now();
+            let mut wireless = (dev.endpoint.connection == "dongle").then(|| pace::WirelessWatch::new(Instant::now()));
             let mut jobs_open = true;
             let mut gen = u32::MAX;
             let mut desk_gen = u32::MAX;
@@ -497,9 +498,14 @@ fn spawn_renderer(shared: Arc<Shared>, mut dev: LiveDevice) {
                         needs_prepare = true;
                     }
                 }
+                let level = shared.level();
+                let dark = level <= 0.0;
                 let w = shared.wake.load(Ordering::Relaxed);
                 if w != wake {
                     wake = w;
+                    if let Some(wl) = &mut wireless {
+                        wl.mark_awake(start);
+                    }
                     if hw.is_some() {
                         // count it as dark, so the effect is applied again below, and tried until it goes through
                         hw_dark = true;
@@ -507,13 +513,49 @@ fn spawn_renderer(shared: Arc<Shared>, mut dev: LiveDevice) {
                         needs_prepare = true;
                     }
                 }
-                if needs_prepare && hw.is_none() && (!prepare_failing || last_prepare.elapsed() >= PREPARE_RETRY) {
+                if !dark && !needs_prepare {
+                    if let Some(wl) = wireless.as_mut().filter(|wl| wl.due(start)) {
+                        match dev.ask(&uncoil_core::proto::get_device_mode(dev.tid())) {
+                            Ok(st) => match wl.note(st, Instant::now()) {
+                                pace::WirelessEvent::Slept => {
+                                    shown.forget();
+                                    log::line(&format!("{} is asleep or unavailable; pausing lighting", dev.def.name));
+                                }
+                                pace::WirelessEvent::Woke => {
+                                    log::line(&format!("{} woke; restoring lighting", dev.def.name));
+                                    if hw.is_some() {
+                                        hw_dark = true;
+                                    } else if streams {
+                                        needs_prepare = true;
+                                    }
+                                }
+                                pace::WirelessEvent::None => {}
+                            },
+                            Err(e) if uncoil_hid::guard::is_busy(&e) => {
+                                wl.defer(Instant::now());
+                            }
+                            Err(e) => {
+                                log::line(&format!("lost {} ({e:#})", dev.def.name));
+                                break;
+                            }
+                        }
+                    }
+                }
+                let wireless_asleep = wireless.as_ref().is_some_and(pace::WirelessWatch::is_asleep);
+                if needs_prepare
+                    && !dark
+                    && hw.is_none()
+                    && (!prepare_failing || last_prepare.elapsed() >= PREPARE_RETRY)
+                {
                     last_prepare = Instant::now();
                     shown.forget();
                     let res = dev.prepare();
                     if matches!(res, Ok(uncoil_core::proto::Status::Ok)) {
                         needs_prepare = false;
                         prepare_failing = false;
+                        if let Some(wl) = &mut wireless {
+                            wl.mark_awake(Instant::now());
+                        }
                     } else if !prepare_failing {
                         prepare_failing = true;
                         let why = match res {
@@ -523,10 +565,8 @@ fn spawn_renderer(shared: Arc<Shared>, mut dev: LiveDevice) {
                         log::line(&format!("re-prepare {} failed ({why}); trying again", dev.def.name));
                     }
                 }
-                let level = shared.level();
-                let dark = level <= 0.0;
                 let scene = cfg.effect.is_still().then_some(pace::Scene { config: g, look, desk: dg, level });
-                if hw.is_some() || !streams {
+                if wireless.is_none() && (hw.is_some() || !streams) {
                     // no frames go out, so check now and then that the device is still there
                     if last_ping.elapsed() >= Duration::from_secs(2) {
                         last_ping = Instant::now();
@@ -544,7 +584,11 @@ fn spawn_renderer(shared: Arc<Shared>, mut dev: LiveDevice) {
                     shown.forget();
                     // firmware effect: just follow the display (off while it is off)
                     // only a change that went through counts, so a failed one is tried again next tick
-                    if dark != hw_dark {
+                    if wireless_asleep {
+                        if dark {
+                            hw_dark = true;
+                        }
+                    } else if dark != hw_dark {
                         let res = if dark { apply_hw(&mut dev, &HwEffect::Off) } else { apply_hw(&mut dev, e) };
                         match res {
                             Ok(()) => {
@@ -558,7 +602,12 @@ fn spawn_renderer(shared: Arc<Shared>, mut dev: LiveDevice) {
                             Err(_) => {}
                         }
                     }
-                } else if streams && (!dark || dark_frames < 3) && (dark || !shown.settled(scene, start)) {
+                } else if streams
+                    && !needs_prepare
+                    && !wireless_asleep
+                    && (!dark || dark_frames < 3)
+                    && (dark || !shown.settled(scene, start))
+                {
                     // once faded out, send a few black frames and then idle (the device holds the frame); only
                     // frames that went out count, so a skipped one (lock busy) does not leave the lights on
                     let t = shared.t0.elapsed().as_secs_f32();
@@ -620,7 +669,7 @@ fn spawn_renderer(shared: Arc<Shared>, mut dev: LiveDevice) {
                     );
                 }
 
-                let target = if dark || hw.is_some() || !streams {
+                let target = if dark || hw.is_some() || !streams || wireless_asleep || needs_prepare {
                     Duration::from_millis(250)
                 } else if shown.settled(scene, start) {
                     pace::REST
@@ -649,10 +698,17 @@ fn spawn_renderer(shared: Arc<Shared>, mut dev: LiveDevice) {
                                     *hw_state.lock().unwrap() = Some(e.clone());
                                     hw = Some(e);
                                     hw_dark = false;
+                                    if let Some(wl) = &mut wireless {
+                                        wl.mark_awake(Instant::now());
+                                    }
                                 }
                                 exec::Lighting::Software => {
                                     *hw_state.lock().unwrap() = None;
                                     hw = None;
+                                    shown.forget();
+                                    if let Some(wl) = &mut wireless {
+                                        wl.mark_awake(Instant::now());
+                                    }
                                 }
                                 exec::Lighting::Unchanged => {}
                             }
@@ -674,9 +730,12 @@ fn spawn_renderer(shared: Arc<Shared>, mut dev: LiveDevice) {
 
 /// Show a firmware effect for this session (not saved to the device).
 fn apply_hw(dev: &mut LiveDevice, e: &HwEffect) -> Result<()> {
-    let led = dev.def.hw_effects.as_ref().map_or(0, |h| h.led);
-    let r = e.report(dev.tid(), Storage::Session, led)?;
-    uncoil_core::proto::query_ok(dev, &r)?;
+    let def = dev.def.clone();
+    let leds = def.hw_effects.as_ref().map_or(&[0u8][..], |h| h.target_leds());
+    for &led in leds {
+        let r = e.report(dev.tid(), Storage::Session, led)?;
+        uncoil_core::proto::query_ok(dev, &r)?;
+    }
     Ok(())
 }
 
