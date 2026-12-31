@@ -456,6 +456,7 @@ fn spawn_renderer(shared: Arc<Shared>, mut dev: LiveDevice) {
             let mut hw_dark = false;
             // following the display with the firmware effect failed (logged once until it works again)
             let mut hw_failing = false;
+            let mut last_hw_try = Instant::now();
             // prepare again (after a wake, or when a firmware effect ends): tried at once, then every
             // PREPARE_RETRY until the device answers ok, since a busy lock or a busy device only delays it (and
             // every try holds the lock other programs wait on); the first failure is logged
@@ -495,6 +496,7 @@ fn spawn_renderer(shared: Arc<Shared>, mut dev: LiveDevice) {
                         // editing the config means "use the software effect again"
                         *hw_state.lock().unwrap() = None;
                         hw_dark = false;
+                        hw_failing = false;
                         needs_prepare = true;
                     }
                 }
@@ -509,6 +511,7 @@ fn spawn_renderer(shared: Arc<Shared>, mut dev: LiveDevice) {
                     if hw.is_some() {
                         // count it as dark, so the effect is applied again below, and tried until it goes through
                         hw_dark = true;
+                        hw_failing = false;
                     } else {
                         needs_prepare = true;
                     }
@@ -525,6 +528,7 @@ fn spawn_renderer(shared: Arc<Shared>, mut dev: LiveDevice) {
                                     log::line(&format!("{} woke; restoring lighting", dev.def.name));
                                     if hw.is_some() {
                                         hw_dark = true;
+                                        hw_failing = false;
                                     } else if streams {
                                         needs_prepare = true;
                                     }
@@ -551,6 +555,9 @@ fn spawn_renderer(shared: Arc<Shared>, mut dev: LiveDevice) {
                     shown.forget();
                     let res = dev.prepare();
                     if matches!(res, Ok(uncoil_core::proto::Status::Ok)) {
+                        if prepare_failing {
+                            log::line(&format!("re-prepared {}", dev.def.name));
+                        }
                         needs_prepare = false;
                         prepare_failing = false;
                         if let Some(wl) = &mut wireless {
@@ -587,17 +594,25 @@ fn spawn_renderer(shared: Arc<Shared>, mut dev: LiveDevice) {
                     if wireless_asleep {
                         if dark {
                             hw_dark = true;
+                            hw_failing = false;
                         }
-                    } else if dark != hw_dark {
+                    } else if dark != hw_dark && (!hw_failing || last_hw_try.elapsed() >= PREPARE_RETRY) {
+                        last_hw_try = Instant::now();
                         let res = if dark { apply_hw(&mut dev, &HwEffect::Off) } else { apply_hw(&mut dev, e) };
                         match res {
                             Ok(()) => {
+                                if hw_failing {
+                                    log::line(&format!("firmware effect on {} restored", dev.def.name));
+                                }
                                 hw_dark = dark;
                                 hw_failing = false;
+                                if let Some(wl) = &mut wireless {
+                                    wl.mark_awake(Instant::now());
+                                }
                             }
                             Err(e) if !hw_failing => {
                                 hw_failing = true;
-                                log::line(&format!("firmware effect on {} failed: {e:#}", dev.def.name));
+                                log::line(&format!("firmware effect on {} failed: {e:#}; trying again", dev.def.name));
                             }
                             Err(_) => {}
                         }
@@ -698,6 +713,7 @@ fn spawn_renderer(shared: Arc<Shared>, mut dev: LiveDevice) {
                                     *hw_state.lock().unwrap() = Some(e.clone());
                                     hw = Some(e);
                                     hw_dark = false;
+                                    hw_failing = false;
                                     if let Some(wl) = &mut wireless {
                                         wl.mark_awake(Instant::now());
                                     }
@@ -705,6 +721,7 @@ fn spawn_renderer(shared: Arc<Shared>, mut dev: LiveDevice) {
                                 exec::Lighting::Software => {
                                     *hw_state.lock().unwrap() = None;
                                     hw = None;
+                                    hw_failing = false;
                                     shown.forget();
                                     if let Some(wl) = &mut wireless {
                                         wl.mark_awake(Instant::now());
