@@ -553,23 +553,36 @@ fn spawn_renderer(shared: Arc<Shared>, mut dev: LiveDevice) {
                 {
                     last_prepare = Instant::now();
                     shown.forget();
-                    let res = dev.prepare();
-                    if matches!(res, Ok(uncoil_core::proto::Status::Ok)) {
-                        if prepare_failing {
-                            log::line(&format!("re-prepared {}", dev.def.name));
+                    match dev.prepare() {
+                        Ok(uncoil_core::proto::Status::Ok) => {
+                            if prepare_failing {
+                                log::line(&format!("re-prepared {}", dev.def.name));
+                            }
+                            needs_prepare = false;
+                            prepare_failing = false;
+                            if let Some(wl) = &mut wireless {
+                                wl.mark_awake(Instant::now());
+                            }
                         }
-                        needs_prepare = false;
-                        prepare_failing = false;
-                        if let Some(wl) = &mut wireless {
-                            wl.mark_awake(Instant::now());
+                        Ok(st) => {
+                            if !prepare_failing {
+                                prepare_failing = true;
+                                log::line(&format!(
+                                    "re-prepare {} failed (the device answered {st:?}); trying again",
+                                    dev.def.name
+                                ));
+                            }
                         }
-                    } else if !prepare_failing {
-                        prepare_failing = true;
-                        let why = match res {
-                            Ok(st) => format!("the device answered {st:?}"),
-                            Err(e) => format!("{e:#}"),
-                        };
-                        log::line(&format!("re-prepare {} failed ({why}); trying again", dev.def.name));
+                        Err(e) if uncoil_hid::guard::is_busy(&e) => {
+                            if !prepare_failing {
+                                prepare_failing = true;
+                                log::line(&format!("re-prepare {} failed ({e:#}); trying again", dev.def.name));
+                            }
+                        }
+                        Err(e) => {
+                            log::line(&format!("lost {} ({e:#})", dev.def.name));
+                            break;
+                        }
                     }
                 }
                 let scene = cfg.effect.is_still().then_some(pace::Scene { config: g, look, desk: dg, level });
@@ -609,6 +622,10 @@ fn spawn_renderer(shared: Arc<Shared>, mut dev: LiveDevice) {
                                 if let Some(wl) = &mut wireless {
                                     wl.mark_awake(Instant::now());
                                 }
+                            }
+                            Err(e) if is_hid_error(&e) => {
+                                log::line(&format!("lost {} ({e:#})", dev.def.name));
+                                break;
                             }
                             Err(e) if !hw_failing => {
                                 hw_failing = true;
@@ -756,6 +773,11 @@ fn apply_hw(dev: &mut LiveDevice, e: &HwEffect) -> Result<()> {
     Ok(())
 }
 
+/// Whether `e` wraps a transport-level HID failure (the OS handle may be dead and needs reopening).
+fn is_hid_error(e: &anyhow::Error) -> bool {
+    e.chain().any(|cause| cause.is::<hidapi::HidError>())
+}
+
 /// `uncoild --fake`: serve the control pipe for fake devices (no hardware, no lighting). For trying the CLI
 /// and GUI; build with `--features fake`. Pipe: `UNCOIL_PIPE` or `\\.\pipe\uncoil-fake`.
 #[cfg(feature = "fake")]
@@ -830,4 +852,22 @@ fn mtime(p: &std::path::Path) -> Option<SystemTime> {
 
 fn unix_now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_hid_error;
+
+    #[test]
+    fn identifies_transport_hid_errors() {
+        let direct = anyhow::Error::new(hidapi::HidError::HidApiError { message: "os error 1167".into() });
+        assert!(is_hid_error(&direct));
+
+        let wrapped =
+            anyhow::Error::new(hidapi::HidError::HidApiError { message: "os error 31".into() }).context("wrapper");
+        assert!(is_hid_error(&wrapped));
+
+        assert!(!is_hid_error(&anyhow::anyhow!("0F/02 failed: Timeout")));
+        assert!(!is_hid_error(&anyhow::Error::new(uncoil_hid::guard::Busy("mouse".into()))));
+    }
 }
