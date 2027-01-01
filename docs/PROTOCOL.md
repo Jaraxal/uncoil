@@ -84,7 +84,7 @@ Synapse's logs contain a second, older command table for the same keyboard (`rzD
 | `17/03` | Set OLED brightness | `[percent]` | logged |
 | `17/82`–`17/96` | OLED getters | see [OLED](#oled-display) | logged, read |
 
-See the catalog for macro storage etc., and [Shared mouse commands](#shared-mouse-commands) for DPI, poll
+See [Macros](#macros) for the macro commands and [Shared mouse commands](#shared-mouse-commands) for DPI, poll
 rate, power and the scroll wheel. Every request and its reply run under a lock other programs share; see
 [The shared device lock](#the-shared-device-lock).
 
@@ -231,7 +231,7 @@ gated in `devices/experimental/`):
 | device | USB | transport / matrix | verified findings |
 |---|---|---|---|
 | Leviathan V2 X | `0x054A` (wired) | interface 0, usage `0x0C`/`0x01`, feature `report_id = 0x07`, txn `0x1F` | `0F/80` returns `[0, 0x32, 0x03, 1, 14]` (whole-device `led = 0`, 1×14 zones); live lighting and 2/2 read-only checks passed |
-| Huntsman V3 Pro Low-profile TKL 8KHz | `0x02E6` (wired) | interface 3, usage `0x0C`/`0x01`, txn `0x1F` (frame/effect `0x3F`, device `0xFF`) | firmware 1.01; `0F/80` reports region `led = 5` as 6×18; live lighting and 4/4 read-only checks passed; physical LED column alignment and onboard writes unconfirmed |
+| Huntsman V3 Pro Low-profile TKL 8KHz | `0x02E6` (wired) | interface 3, usage `0x0C`/`0x01`, txn `0x1F` (frame/effect `0x3F`, device `0xFF`) | firmware 1.01; `0F/80` reports region `led = 5` as 6×18; live lighting and 4/4 read-only checks passed (2026-12-25); physical 6×18 LED column alignment verified via live per-column colour probes (2027-01-01: main keys start at col 0, blanks at (0,10)/(0,15)/(1,13)/(2,14)/(3,12)/(4,1)/(4,12)/(5,13), both small media buttons share (0,16)); onboard writes unconfirmed |
 | Naga V3 Pro | `0x00E7` (wired), `0x00E8` (dongle) | both interface 3, usage `0x01`/`0x03`, txn `0x1F` (dongle `reply_wait_us = 99900`) | 1×3 lighting (Logo, Scroll Wheel, Numpad); HyperScroll Gen-2 `02/30`/`02/B0` with mode `2` = precision tactile; live lighting and 8/8 read-only checks passed on both endpoints |
 
 ## Input reports (keyboard, vendor collection)
@@ -303,7 +303,7 @@ handles the combination itself: no driver mode, no daemon, works on any PC.
 | 0 | Off | — | prior art |
 | 1 | ButtonCode | `[button]`: 1 left, 2 right, 3 middle, 4 back, 5 forward, 9/10 wheel up/down, 104/105 tilt left/right | read, logged |
 | 2 | KeyCode | `[modifier bits, HID usage]`; bits 1 LCtrl, 2 LShift, 4 LAlt, 8 LWin, 16 RCtrl, 32 RShift, 64 RAlt, 128 RWin; modifier keys are `[bit, 0]` | verified |
-| 3, 4, 5, 15 | MacroTypeI–IV | macro reference; Synapse logged `MacroTypeII [0, 250]` | logged, not mapped |
+| 3, 4, 5, 15 | MacroTypeI–IV | macro id (u16): 3 `[id, times]` plays it so many times, 4 `[id]` while held, 5 `[id]` until pressed again, 15 `[id]` one key per press; Synapse logged `MacroTypeII [0, 250]`. See [Macros](#macros) | logged, prior art |
 | 6 | DPI | `[6]` cycle up, `[5, x_hi, x_lo, y_hi, y_lo]` clutch (400×400 logged); OpenSynapse also accepts `[1]`, `[2]`, `[7]` (stage up / down, cycle down: inferred) | read, logged |
 | 7 | Profile | `[4]` cycle up (the only value logged) | read, logged |
 | 8 | Lighting | not mapped | |
@@ -323,6 +323,53 @@ empty key code, which is why Fn+P (Print Screen on the keycap) does nothing with
 `02/0D [1, 26, 1, 2, 2, 0, 0x46]` made Fn+P a native Print Screen, and it still reads `2 [0, 0x46]`.
 Tool: `tools/reference/obm_set_fnp.py`; the daemon equivalent is
 `uncoil keymap set keyboard P key PRINT_SCREEN --layer fn --write`.
+
+## Macros
+
+Class `06`. **Confirmed on the Basilisk V3 Pro (firmware 2.01, wired, 2027-01-01):** a two-key macro was
+created, read back, given to a button with function 3, played by pressing it and deleted. Not tried there: functions
+4, 5 and 15, replacing a macro, and mouse, wheel and wait steps. **Only read on the BlackWidow (2026-12-27).**
+Storage, count and ids answered on the
+BlackWidow V4 Pro 75% (firmware 1.03: 100 macros, 307,200 bytes, all free) and the Basilisk V3 Pro (firmware
+2.01, wired: 100 macros, 311,296 bytes, 219,136 free, 91,904 recyclable). Both held no
+macros at first. Two independent open
+projects worked the format out and agree on it, both on a Basilisk V3:
+[secbird](https://github.com/infinityInfinite/secbird) (MIT OR Apache-2.0) from Synapse's code, and
+[razerqdhid](https://github.com/geezmolycos/razerqdhid) (MIT). uncoil's catalog has only `06/8E`, from
+Synapse's logs. `macros` stays in the BlackWidow's `unverified` list, so there a read-only check of the memory's own
+numbers comes before the first write.
+
+Macros belong to the device, not to a profile. Each has a 16-bit id, a 250-byte header and a list of steps.
+Ids, offsets and sizes are big-endian.
+
+| Command | Meaning | Arguments |
+|---|---|---|
+| `06/8E` | Storage | → `[max id u16, total u32, free u32, recyclable u32]` |
+| `06/80` | Count | → `[count u16]` |
+| `06/8B` | Ids | `[start u16]` → `[start u16, count u16, ids u16…]`, 32 at most, size `2n + 4` |
+| `06/08` `06/88` | Create with a size / get size | `[id u16, size u32]` |
+| `06/09` `06/89` | Set / get steps | `[id u16, offset u32, len, data…]`, size `len + 7`; uncoil sends 64 bytes at a time |
+| `06/0C` `06/8C` | Set / get header | `[id u16, offset u16, 250 u16, data…]`, 64 bytes at a time; the get sends `[id, offset]` |
+| `06/03` | Delete | `[id u16]` |
+| `06/0A` | Format: **erases every macro** | uncoil never sends it |
+
+The header is a 16-byte GUID, the step count (u32, **little-endian**), and the name as UTF-8 from byte 20 (at
+most 99 bytes, zero-filled). Steps follow each other without padding:
+
+| Byte | Step | Data |
+|---:|---|---|
+| 1, 2 | key down, key up | HID usage; modifiers are `0xE0`–`0xE7` |
+| 8 | mouse buttons held from now on | bits 1 left, 2 right, 4 middle, 8 back, 16 forward |
+| 10 | wheel | `1` up, `0xFF` down |
+| 17, 18 | wait | milliseconds, u8 / u16 |
+| 19, 20 | wait | u24 / u32; read by uncoil, never written (one source only) |
+| 3–6, 21 | power keys, media keys, cursor position | not read or written by uncoil |
+
+Two things to know, both from secbird: about one data write in four on its Basilisk V3 was acknowledged and
+left the flash blank, so everything written has to be read back and written again if it differs; and the space
+of a deleted macro only counts as *recyclable* until the memory is formatted, which is Synapse's job.
+
+A key plays a macro through functions 3, 4, 5 and 15 in the key map table above.
 
 ## Profiles
 
@@ -408,6 +455,7 @@ command, image format and chunking never appear in the logs.
 - The layout codes OpenRGB marks unconfirmed (`00/81` and `00/86` answered on uncoil's own devices on
   2026-10-07: firmware 1.03 / 2.01 / 2.00, the keyboard US ANSI and black).
 - Every file in `devices/experimental/` (built from OpenRazer / OpenRGB data).
-- Media-key (`fn` 10), macro, lighting and Windows-shortcut data layouts on the keyboard.
+- Macros: writing and playing one on the BlackWidow, and the parts not yet tried on the Basilisk V3 Pro ([Macros](#macros)).
+- Media-key (`fn` 10), lighting and Windows-shortcut data layouts on the keyboard.
 - The `02/8F` bulk-read paging, and the factory Hypershift defaults for keys Synapse never wrote.
 - OLED setters beyond brightness; OLED image upload.

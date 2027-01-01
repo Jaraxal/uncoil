@@ -36,6 +36,11 @@ may change config and device-file formats; such changes are called out under **C
   Running a newer one updates all three and keeps your install options (an `uncoil-openrgb` task stays as it
   was, on or off); uninstalling removes all three. The separate `uncoild.exe` and `install-task.ps1` remain for
   installing without the app. `install-task.ps1` has a new `-KeepOptions` switch for updating the same way.
+- **Macros.** Create, change and delete macros stored in the keyboard or mouse, from a new Macros page (typed
+  or recorded) or `uncoil macro`, and give them to a key: once, while held, or on and off. They play without
+  uncoil. The format is prior art from secbird and razerqdhid. A simple macro is confirmed on the Basilisk V3 Pro;
+  the BlackWidow V4 Pro 75% isn't confirmed, so a read-only check comes first there. Everything written is read back, and a failed change puts the old macro
+  back. See `docs/PROTOCOL.md`.
 - **macOS port.** `uncoild`, `uncoil` and the desktop app now build and run on macOS (macOS 11+; Audio meter
   needs macOS 14.2+), using `hidapi`'s `macos-shared-device` feature:
   - Config, status, log, journal and socket live in `~/Library/Application Support/uncoil`.
@@ -100,7 +105,10 @@ may change config and device-file formats; such changes are called out under **C
 - **Unknown devices.** The Barracuda V2 Pro (`0x0592`) no longer appears in the unknown-device list.
 - **macOS display wake.** Brief display-off readings no longer force devices to prepare again.
   Confirmed system wakes still refresh devices.
-
+- **Huntsman V3 Pro Low-profile TKL 8KHz (`0x02E6`) per-key LED alignment.** Corrected the 6×18 lighting
+  matrix against live hardware so `Esc`, `F1`, `` ` ``, `Tab`, `Caps Lock`, `Enter`, `Left Shift`, `Z`,
+  `Right Shift`, `Left Control`, `Space`, and `Right Alt` light up properly instead of staying dark, and
+  mapped both small round media buttons to their shared `(0, 16)` LED (`Media Buttons`).
 - **A device that missed the switch to custom frames is prepared again.** Preparing a device sends the
   custom-frame effect once, but its answer was never checked, and the one reply it read came 2 ms after the
   request, when the device may still show the previous command's "ok". A lost or busy effect left the device
