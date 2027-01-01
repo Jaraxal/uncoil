@@ -4,6 +4,7 @@
 	import { BatteryMedium, Bell, Bookmark, CircleDot, Cpu, X, Gauge, Info, Layers, Keyboard as KeyboardIcon, LayoutGrid, Lightbulb, ListOrdered, Monitor, Mouse, Palette, RectangleHorizontal, Settings as SettingsIcon } from '@lucide/svelte';
 	import { app, connectedIds, deskSources, loadConfig, pollStatus, scheduleSave } from '#lib/state.svelte.ts';
 	import { daemon, getDesk, onConfigChanged } from '#lib/api.ts';
+	import { buildMatches } from '#lib/build.ts';
 	import { pipe, loadDevices, shortName } from '#lib/daemon.svelte.ts';
 	import { PAGES, type PageId } from '#lib/pages.ts';
 	import { ms } from '#lib/motion.ts';
@@ -205,7 +206,7 @@
 		const s = app.status;
 		if (!s) return engine.text;
 		const engineVer = s.build ? `${s.version} (${s.build})` : `${s.version} (no build info)`;
-		const differs = s.version !== __APP_VERSION__ || (s.build ?? '') !== __APP_BUILD__;
+		const differs = !buildMatches(s.version, s.build, __APP_VERSION__, __APP_BUILD__);
 		return `${engine.text} · Engine ${engineVer}${differs ? ' (app build differs)' : ''}`;
 	});
 

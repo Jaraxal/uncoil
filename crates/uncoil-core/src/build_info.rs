@@ -35,12 +35,22 @@ pub fn full_version() -> String {
     version_with_build(VERSION, build_option().as_deref())
 }
 
-/// Compare two `(version, build)` pairs, treating `None` and empty/whitespace strings as equivalent.
+/// Extract the git commit hash from a build string (`"<sha>, <date>"` or `"<sha>"`), ignoring any build date.
+pub fn commit_of(build: Option<&str>) -> Option<&str> {
+    let head = build?.split(',').next()?.trim();
+    ((1..=40).contains(&head.len()) && head.bytes().all(|b| b.is_ascii_hexdigit())).then_some(head)
+}
+
+/// Compare two `(version, build)` pairs by version and commit only (ignoring UTC build dates).
 pub fn matches(a_version: &str, a_build: Option<&str>, b_version: &str, b_build: Option<&str>) -> bool {
-    fn norm(b: Option<&str>) -> Option<&str> {
-        b.map(str::trim).filter(|s| !s.is_empty())
+    if a_version != b_version {
+        return false;
     }
-    a_version == b_version && norm(a_build) == norm(b_build)
+    match (commit_of(a_build), commit_of(b_build)) {
+        (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+        (None, None) => true,
+        _ => false,
+    }
 }
 
 #[cfg(test)]
@@ -58,10 +68,20 @@ mod tests {
         assert_eq!(version_with_build("0.1.0", Some("  ")), "0.1.0");
         assert_eq!(version_with_build("0.1.0", None), "0.1.0");
 
+        assert_eq!(commit_of(Some("42e1a4a, 2026-12-31")), Some("42e1a4a"));
+        assert_eq!(commit_of(Some(" ABC1234 ")), Some("ABC1234"));
+        assert_eq!(commit_of(Some("2026-12-31")), None);
+        assert_eq!(commit_of(Some("  ")), None);
+        assert_eq!(commit_of(None), None);
+        assert_eq!(commit_of(Some("zzzzzzz, 2026-12-31")), None);
+
         assert!(matches("0.1.0", Some("abc, 2026-12-31"), "0.1.0", Some("abc, 2026-12-31")));
+        assert!(matches("0.1.0", Some("abc, 2026-12-30"), "0.1.0", Some("abc, 2026-12-31")));
+        assert!(matches("0.1.0", Some("ABC1234, 2026-12-30"), "0.1.0", Some("abc1234")));
+        assert!(matches("0.1.0", Some("2026-12-30"), "0.1.0", Some("2026-12-31")));
         assert!(matches("0.1.0", None, "0.1.0", Some("")));
+        assert!(!matches("0.1.0", Some("abc, 2026-12-31"), "0.1.0", Some("2026-12-31")));
         assert!(!matches("0.1.0", Some("abc, 2026-12-31"), "0.1.0", Some("def, 2026-12-31")));
-        assert!(!matches("0.1.0", Some("abc, 2026-12-30"), "0.1.0", Some("abc, 2026-12-31")));
         assert!(!matches("0.1.0", None, "0.1.0", Some("abc, 2026-12-31")));
         assert!(!matches("0.1.0", Some("abc, 2026-12-31"), "0.2.0", Some("abc, 2026-12-31")));
     }

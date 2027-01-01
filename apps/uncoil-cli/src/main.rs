@@ -966,6 +966,14 @@ mod tests {
         };
         assert_eq!(status_drift_note(&same, "0.1.0", Some("abc1234, 2026-12-31")), None);
 
+        let same_commit_diff_date = Status {
+            pid: 10,
+            version: "0.1.0".into(),
+            build: Some("abc1234, 2026-12-30".into()),
+            ..Default::default()
+        };
+        assert_eq!(status_drift_note(&same_commit_diff_date, "0.1.0", Some("abc1234, 2026-12-31")), None);
+
         let starting = Status { pid: 0, version: "".into(), build: None, ..Default::default() };
         assert_eq!(status_drift_note(&starting, "0.1.0", Some("abc1234, 2026-12-31")), None);
 
