@@ -1,7 +1,7 @@
 <script lang="ts">
-	import { onMount, untrack } from 'svelte';
+	import { onMount, tick, untrack } from 'svelte';
 	import { fade } from 'svelte/transition';
-	import { Search } from '@lucide/svelte';
+	import { Keyboard as KeyboardIcon, Search } from '@lucide/svelte';
 	import Workspace from '#lib/components/Workspace.svelte';
 	import { pageTitle } from '#lib/pages.ts';
 	import Segmented from '#lib/components/Segmented.svelte';
@@ -16,7 +16,26 @@
 	import { pipe, loadDevices, errorText, experimentalBadge } from '#lib/daemon.svelte.ts';
 	import { deskSources } from '#lib/state.svelte.ts';
 	import { locked } from '#lib/checks.ts';
-	import { GEL_NAMES, KEY_GROUPS, actionName, MACRO_MODES, MODIFIERS, MOUSE_BUTTONS, describeFunction, gelFor, keyTitle, parseSpec, shortLabel, toSpec, type Gel, type Mapping } from '#lib/keys.ts';
+	import {
+		GEL_NAMES,
+		KEY_GROUPS,
+		MACRO_MODES,
+		MODIFIERS,
+		MOUSE_BUTTONS,
+		actionName,
+		describeFunction,
+		gelFor,
+		keyTitle,
+		modifierFromCode,
+		orderModifiers,
+		parseSpec,
+		searchAliasesFor,
+		shortLabel,
+		toSpec,
+		usageFromCode,
+		type Gel,
+		type Mapping
+	} from '#lib/keys.ts';
 	import { ms } from '#lib/motion.ts';
 	import type { Capabilities, Config, DeskDevice, FeatureCheck, KeyMapping, Layer, MacroList, WriteResult } from '#lib/types.ts';
 
@@ -102,7 +121,10 @@
 	let macros = $state<MacroList['macros']>([]);
 	$effect(() => {
 		const id = deviceId;
-		if (!device?.features.includes('macros')) return;
+		if (!device?.features.includes('macros')) {
+			macros = [];
+			return;
+		}
 		daemon<MacroList>('macro.list', id)
 			.then((l) => (macros = l.macros))
 			.catch(() => (macros = []));
@@ -147,42 +169,266 @@
 	};
 
 	// ---- editor -------------------------------------------------------------------------------------
+	const pickerId = $props.id();
 	let draft = $state<Mapping>({ type: 'off' });
 	$effect(() => {
 		if (selected) draft = parseSpec(selected.function);
 	});
 	const draftSpec = $derived(toSpec(draft));
-	const dirty = $derived(!!selected && draft.type !== 'other' && draftSpec !== selected.function);
+	const dirty = $derived(
+		!!selected &&
+			draft.type !== 'other' &&
+			!(draft.type === 'key' && draft.key === 'NONE' && draft.mods.length === 0) &&
+			draftSpec !== selected.function
+	);
 
 	const macroSpec = (id: number) => toSpec({ type: 'macro', id, mode: 3, times: 1 });
-	type Option = { spec: string; label: string; group: string };
-	const OPTIONS = $derived<Option[]>([
-		{ spec: 'key PRINT_SCREEN', label: 'Print screen', group: 'Common' },
-		{ spec: 'key MUTE', label: 'Mute', group: 'Common' },
-		{ spec: 'key VOLUME_UP', label: 'Volume up', group: 'Common' },
-		{ spec: 'key VOLUME_DOWN', label: 'Volume down', group: 'Common' },
-		{ spec: 'off', label: 'Do nothing', group: 'Common' },
-		...macros.map((m) => ({ spec: macroSpec(m.id), label: m.name || `Macro ${m.id}`, group: 'Macros' })),
-		...MOUSE_BUTTONS.map((b) => ({ spec: `button ${b.value}`, label: b.label, group: 'Mouse' })),
-		...KEY_GROUPS.flatMap((g) => g.keys.map((k) => ({ spec: `key ${k}`, label: describeFunction(`key ${k}`), group: g.label })))
-	]);
+	type Option = { spec: string; label: string; group: string; aliases: string[] };
+	const OPTIONS = $derived.by<Option[]>(() => {
+		const seen = new Set<string>();
+		const out: Option[] = [];
+		const add = (spec: string, label: string, group: string, extraAliases: string[] = []) => {
+			if (seen.has(spec)) return;
+			seen.add(spec);
+			const aliases = [...new Set([...searchAliasesFor(spec), ...extraAliases])];
+			out.push({ spec, label, group, aliases });
+		};
+		add('key PRINT_SCREEN', 'Print screen', 'Common');
+		add('key MUTE', 'Mute', 'Common');
+		add('key VOLUME_UP', 'Volume up', 'Common');
+		add('key VOLUME_DOWN', 'Volume down', 'Common');
+		add('off', 'Do nothing', 'Common');
+		for (const m of macros) add(macroSpec(m.id), m.name || `Macro ${m.id}`, 'Macros');
+		for (const m of MODIFIERS) add(`key +${m.spec}`, m.fullLabel, 'Modifiers', m.aliases);
+		for (const b of MOUSE_BUTTONS) add(`button ${b.value}`, b.label, 'Mouse');
+		for (const g of KEY_GROUPS) {
+			for (const k of g.keys) {
+				const spec = `key ${k}`;
+				add(spec, describeFunction(spec), g.label);
+			}
+		}
+		return out;
+	});
 	let query = $state('');
 	const filtered = $derived.by(() => {
 		const q = query.trim().toLowerCase();
-		const list = q ? OPTIONS.filter((o) => o.label.toLowerCase().includes(q) || o.spec.toLowerCase().includes(q)) : OPTIONS;
+		const list = q
+			? OPTIONS.filter(
+					(o) =>
+						o.label.toLowerCase().includes(q) ||
+						o.spec.toLowerCase().includes(q) ||
+						o.aliases.some((a) => a.includes(q))
+				)
+			: OPTIONS;
 		const groups = new Map<string, Option[]>();
 		for (const o of list) groups.set(o.group, [...(groups.get(o.group) ?? []), o]);
 		return [...groups];
 	});
-	const draftBase = $derived(draft.type === 'key' ? `key ${draft.key}` : draft.type === 'macro' ? macroSpec(draft.id) : toSpec(draft));
+	const flatOptions = $derived(filtered.flatMap(([, opts]) => opts));
+	const flatIndexBySpec = $derived(new Map(flatOptions.map((o, i) => [o.spec, i])));
+	let activeIndex = $state(-1);
+	let optionEls: (HTMLButtonElement | undefined)[] = [];
+	let searchEl: HTMLInputElement | undefined = $state();
+
+	$effect(() => {
+		void selectedId;
+		const q = query.trim();
+		activeIndex = q && flatOptions.length > 0 ? 0 : -1;
+	});
+
+	function moveActive(next: number, focusOption = false) {
+		const n = flatOptions.length;
+		if (!n) {
+			activeIndex = -1;
+			return;
+		}
+		const idx = ((next % n) + n) % n;
+		activeIndex = idx;
+		const el = optionEls[idx];
+		el?.scrollIntoView({ block: 'nearest' });
+		if (focusOption) el?.focus();
+	}
+
+	function onSearchKeydown(e: KeyboardEvent) {
+		switch (e.key) {
+			case 'ArrowDown':
+				e.preventDefault();
+				moveActive(activeIndex < 0 ? 0 : activeIndex + 1);
+				break;
+			case 'ArrowUp':
+				e.preventDefault();
+				moveActive(activeIndex <= 0 ? flatOptions.length - 1 : activeIndex - 1);
+				break;
+			case 'Enter':
+				if (activeIndex >= 0 && flatOptions[activeIndex]) {
+					e.preventDefault();
+					choose(flatOptions[activeIndex].spec);
+				}
+				break;
+			case 'Escape':
+				if (query) {
+					e.preventDefault();
+					query = '';
+					activeIndex = -1;
+				} else if (activeIndex >= 0) {
+					e.preventDefault();
+					activeIndex = -1;
+				}
+				break;
+		}
+	}
+
+	function onOptionKeydown(e: KeyboardEvent, idx: number) {
+		switch (e.key) {
+			case 'ArrowDown':
+				e.preventDefault();
+				moveActive(idx + 1, true);
+				break;
+			case 'ArrowUp':
+				e.preventDefault();
+				moveActive(idx - 1, true);
+				break;
+			case 'Home':
+				e.preventDefault();
+				moveActive(0, true);
+				break;
+			case 'End':
+				e.preventDefault();
+				moveActive(flatOptions.length - 1, true);
+				break;
+			case 'Enter':
+				e.preventDefault();
+				if (flatOptions[idx]) choose(flatOptions[idx].spec);
+				break;
+			case 'Escape':
+				e.preventDefault();
+				activeIndex = -1;
+				searchEl?.focus();
+				break;
+		}
+	}
+
+	const draftBase = $derived(
+		draft.type === 'key' && draft.key === 'NONE' && draft.mods.length === 1
+			? `key +${draft.mods[0]}`
+			: draft.type === 'key'
+				? `key ${draft.key}`
+				: draft.type === 'macro'
+					? macroSpec(draft.id)
+					: toSpec(draft)
+	);
 	function choose(spec: string) {
 		const m = parseSpec(spec);
-		draft = m.type === 'key' && draft.type === 'key' ? { ...m, mods: draft.mods } : m;
+		if (m.type === 'key' && m.key === 'NONE') {
+			draft = m;
+		} else if (m.type === 'key' && draft.type === 'key' && draft.key !== 'NONE') {
+			draft = { ...m, mods: draft.mods };
+		} else {
+			draft = m;
+		}
 	}
 	function toggleMod(spec: string) {
 		if (draft.type !== 'key') return;
-		draft = { ...draft, mods: draft.mods.includes(spec) ? draft.mods.filter((x) => x !== spec) : [...draft.mods, spec] };
+		const nextMods = orderModifiers(draft.mods.includes(spec) ? draft.mods.filter((x) => x !== spec) : [...draft.mods, spec]);
+		if (draft.key === 'NONE' && nextMods.length === 0) return;
+		draft = { ...draft, mods: nextMods };
 	}
+
+	// ---- opt-in local shortcut capture (no background listening) -----------------------------------
+	let capturing = $state(false);
+	let heldMods = $state<string[]>([]);
+	let captureError = $state<string | null>(null);
+	let captureBtnEl = $state<HTMLButtonElement | undefined>(undefined);
+	let captureBoxEl = $state<HTMLDivElement | undefined>(undefined);
+
+	function startCapture() {
+		if (isLocked || loading || busy || !present) return;
+		captureError = null;
+		heldMods = [];
+		capturing = true;
+		tick().then(() => captureBoxEl?.focus());
+	}
+	function stopCapture(restoreFocus = false) {
+		capturing = false;
+		heldMods = [];
+		captureError = null;
+		if (restoreFocus) tick().then(() => captureBtnEl?.focus());
+	}
+
+	const heldModPrompt = $derived(
+		heldMods.map((spec) => MODIFIERS.find((m) => m.spec === spec)?.label ?? spec).join(' + ')
+	);
+
+	// Auto-disarm capture on device/key/layer/state switch.
+	$effect(() => {
+		void deviceId;
+		void selectedId;
+		void layer;
+		void isLocked;
+		void loading;
+		void busy;
+		untrack(() => {
+			if (capturing) {
+				capturing = false;
+				heldMods = [];
+				captureError = null;
+			}
+		});
+	});
+
+	// Attach window listeners strictly while armed, and clear immediately on Esc/blur/disarm/unmount.
+	$effect(() => {
+		if (!capturing) return;
+		const onKeyDown = (e: KeyboardEvent) => {
+			e.preventDefault();
+			e.stopPropagation();
+			e.stopImmediatePropagation();
+			if (e.repeat) return;
+			if (e.code === 'Escape') {
+				stopCapture(true);
+				return;
+			}
+			const mod = modifierFromCode(e.code);
+			if (mod) {
+				if (!heldMods.includes(mod)) heldMods = orderModifiers([...heldMods, mod]);
+				captureError = null;
+				return;
+			}
+			const usage = usageFromCode(e.code);
+			if (!usage) {
+				captureError = 'That key cannot be mapped here. Press another key or Esc to cancel.';
+				return;
+			}
+			const activeMods = new Set<string>();
+			for (const m of heldMods) {
+				if ((m === 'lctrl' || m === 'rctrl') && e.ctrlKey) activeMods.add(m);
+				if ((m === 'lshift' || m === 'rshift') && e.shiftKey) activeMods.add(m);
+				if ((m === 'lalt' || m === 'ralt') && e.altKey) activeMods.add(m);
+				if ((m === 'lwin' || m === 'rwin') && e.metaKey) activeMods.add(m);
+			}
+			if (e.ctrlKey && !activeMods.has('lctrl') && !activeMods.has('rctrl')) activeMods.add('lctrl');
+			if (e.shiftKey && !activeMods.has('lshift') && !activeMods.has('rshift')) activeMods.add('lshift');
+			if (e.altKey && !activeMods.has('lalt') && !activeMods.has('ralt')) activeMods.add('lalt');
+			if (e.metaKey && !activeMods.has('lwin') && !activeMods.has('rwin')) activeMods.add('lwin');
+			draft = { type: 'key', key: usage, mods: orderModifiers(activeMods) };
+			stopCapture(true);
+		};
+		const onKeyUp = (e: KeyboardEvent) => {
+			const mod = modifierFromCode(e.code);
+			if (mod && heldMods.includes(mod)) {
+				heldMods = heldMods.filter((x) => x !== mod);
+			}
+		};
+		const onBlur = () => stopCapture(false);
+		window.addEventListener('keydown', onKeyDown, { capture: true });
+		window.addEventListener('keyup', onKeyUp, { capture: true });
+		window.addEventListener('blur', onBlur);
+		return () => {
+			window.removeEventListener('keydown', onKeyDown, { capture: true });
+			window.removeEventListener('keyup', onKeyUp, { capture: true });
+			window.removeEventListener('blur', onBlur);
+		};
+	});
 
 	let busy = $state(false);
 	let outcome = $state<{ ok: boolean; text: string } | null>(null);
@@ -307,16 +553,59 @@
 
 						<CheckNotice {deviceId} {caps} features={['keymap']} {onchecks} compact />
 
-						<fieldset class="edit" disabled={isLocked}>
+						<fieldset class="edit" disabled={isLocked || loading || busy}>
+						{#if !capturing}
+							<button bind:this={captureBtnEl} type="button" class="btn-quiet capture-btn" onclick={startCapture}>
+								<KeyboardIcon size={14} />Press a shortcut
+							</button>
+						{:else}
+							<div bind:this={captureBoxEl} class="capture-box" role="status" aria-live="polite" tabindex="-1">
+								<div class="capture-head">
+									<span class="capture-prompt">
+										{#if heldModPrompt}Holding {heldModPrompt} + … · Esc to cancel{:else}Press any key or shortcut now · Esc to cancel{/if}
+									</span>
+									<button type="button" class="btn-quiet capture-cancel" onclick={() => stopCapture(true)}>Cancel</button>
+								</div>
+								<p class="note">Captured locally in this window only — not saved until you confirm below.</p>
+								{#if captureError}<p class="capture-err">{captureError}</p>{/if}
+							</div>
+						{/if}
 						<div class="search">
 							<Search size={14} />
-							<input class="input" type="search" placeholder="Search keys and actions" aria-label="Search keys and actions" autocomplete="off" bind:value={query} />
+							<input
+								bind:this={searchEl}
+								class="input"
+								type="search"
+								role="combobox"
+								aria-autocomplete="list"
+								aria-expanded={flatOptions.length > 0}
+								aria-controls="{pickerId}-list"
+								aria-activedescendant={activeIndex >= 0 && flatOptions[activeIndex] ? `${pickerId}-opt-${activeIndex}` : undefined}
+								placeholder="Search keys and actions"
+								aria-label="Search keys and actions"
+								autocomplete="off"
+								bind:value={query}
+								onkeydown={onSearchKeydown}
+							/>
 						</div>
-						<div class="options" role="listbox" aria-label="Change to">
+						<div id="{pickerId}-list" class="options" role="listbox" aria-label="Change to">
 							{#each filtered as [group, opts] (group)}
 								<p class="group">{group}</p>
 								{#each opts as o (o.spec)}
-									<button type="button" role="option" aria-selected={o.spec === draftBase} onclick={() => choose(o.spec)}>
+									{@const idx = flatIndexBySpec.get(o.spec) ?? -1}
+									<button
+										id="{pickerId}-opt-{idx}"
+										bind:this={optionEls[idx]}
+										type="button"
+										role="option"
+										tabindex={-1}
+										class={{ active: idx === activeIndex }}
+										aria-selected={o.spec === draftBase}
+										onfocus={() => (activeIndex = idx)}
+										onmouseenter={() => (activeIndex = idx)}
+										onkeydown={(e) => onOptionKeydown(e, idx)}
+										onclick={() => choose(o.spec)}
+									>
 										{o.label}{#if o.spec === selected.function}<span class="cur">current</span>{/if}
 									</button>
 								{/each}
@@ -330,7 +619,14 @@
 								<p class="label">Hold together with</p>
 								<div class="mods" role="group" aria-label="Hold together with">
 									{#each MODIFIERS as m (m.spec)}
-										<button type="button" class="mod" aria-pressed={draft.mods.includes(m.spec)} onclick={() => toggleMod(m.spec)}>{m.label}</button>
+										<button
+											type="button"
+											class="mod"
+											title={m.fullLabel}
+											aria-label={m.fullLabel}
+											aria-pressed={draft.mods.includes(m.spec)}
+											onclick={() => toggleMod(m.spec)}
+										>{m.label}</button>
 									{/each}
 								</div>
 							</div>
@@ -542,6 +838,44 @@
 	.now .label {
 		font-weight: 500;
 	}
+	.capture-btn {
+		justify-self: start;
+	}
+	.capture-box {
+		display: grid;
+		gap: 8px;
+		padding: 10px 12px;
+		border: 1.5px solid var(--color-select);
+		border-radius: var(--radius);
+		background: var(--color-surface);
+	}
+	.capture-box:focus-visible {
+		outline: 2px solid var(--color-select);
+		outline-offset: 2px;
+	}
+	.capture-head {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 10px;
+	}
+	.capture-prompt {
+		color: var(--color-ink);
+		font-size: 12.5px;
+		font-weight: 600;
+		line-height: 1.4;
+	}
+	.capture-cancel {
+		height: 28px;
+		padding: 0 10px;
+		font-size: 12px;
+	}
+	.capture-err {
+		margin: 0;
+		color: var(--color-warn);
+		font-size: 12px;
+		line-height: 1.4;
+	}
 	.search {
 		position: relative;
 		display: grid;
@@ -581,20 +915,33 @@
 		justify-content: space-between;
 		height: 30px;
 		padding: 0 8px;
-		border: 0;
+		border: 1px solid transparent;
 		border-radius: var(--radius-sm);
 		background: none;
 		color: var(--color-ink-2);
 		text-align: left;
 	}
-	.options button:hover {
+	.options button:hover,
+	.options button.active {
 		background: var(--color-surface-2);
 		color: var(--color-ink);
 	}
+	.options button.active {
+		border-color: var(--color-seam-2);
+	}
+	.options button:active {
+		background: var(--color-surface-3);
+		border-color: var(--color-ink-3);
+	}
 	.options button[aria-selected='true'] {
 		background: var(--color-surface-2);
+		border-color: var(--color-select);
 		color: var(--color-ink);
 		font-weight: 600;
+	}
+	.options button:focus-visible {
+		outline: 2px solid var(--color-select);
+		outline-offset: -2px;
 	}
 	.cur {
 		color: var(--color-ink-3);
@@ -615,22 +962,36 @@
 	}
 	.mod {
 		height: 30px;
+		padding: 0 4px;
 		border: var(--hair-strong);
 		border-radius: var(--radius);
 		background: none;
 		color: var(--color-ink-2);
+		font-size: 12px;
 		font-weight: 500;
+		white-space: nowrap;
 		transition:
 			background-color var(--t-mid) var(--ease),
+			border-color var(--t-mid) var(--ease),
 			color var(--t-mid) var(--ease);
 	}
 	.mod:hover {
+		border-color: var(--color-ink-4);
+		background: var(--color-surface-2);
 		color: var(--color-ink);
+	}
+	.mod:active {
+		border-color: var(--color-ink-3);
+		background: var(--color-surface-3);
 	}
 	.mod[aria-pressed='true'] {
 		border-color: var(--color-ink);
 		background: var(--color-ink);
 		color: var(--color-ground);
+	}
+	.mod:focus-visible {
+		outline: 2px solid var(--color-select);
+		outline-offset: 2px;
 	}
 	.actions {
 		display: flex;
