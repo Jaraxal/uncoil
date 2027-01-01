@@ -40,7 +40,11 @@ may change config and device-file formats; such changes are called out under **C
   on the Razer Huntsman V3 Pro Low-profile TKL 8KHz. The app and CLI verify writes by reading them back
   and can restore original values from the journal. The writable range is 0.1–2.7 mm on firmware 1.01.
   At 2.8 mm, tested keys did not register when fully pressed.
-
+- **Macros.** Create, change and delete macros stored in the keyboard or mouse, from a new Macros page (typed
+  or recorded) or `uncoil macro`, and give them to a key: once, while held, or on and off. They play without
+  uncoil. The format is prior art from secbird and razerqdhid. A simple macro is confirmed on the Basilisk V3 Pro;
+  the BlackWidow V4 Pro 75% isn't confirmed, so a read-only check comes first there. Everything written is read back, and a failed change puts the old macro
+  back. See `docs/PROTOCOL.md`.
 - **macOS port.** `uncoild`, `uncoil` and the desktop app now build and run on macOS (macOS 11+; Audio meter
   needs macOS 14.2+), using `hidapi`'s `macos-shared-device` feature:
   - Config, status, log, journal and socket live in `~/Library/Application Support/uncoil`.
@@ -98,6 +102,17 @@ may change config and device-file formats; such changes are called out under **C
 
 ### Fixed
 
+- **Device recovery.** Preparing one device no longer blocks the daemon loop. The daemon backs off
+  when a device fails to open and retries transient HID timeouts. A wake clears open backoff and
+  devices already connected retry preparation every second. Wireless lighting follows the receiver's
+  configured reply delay, so the Naga V3 Pro runs at up to about 10 fps over its receiver.
+- **Unknown devices.** The Barracuda V2 Pro (`0x0592`) no longer appears in the unknown-device list.
+- **macOS display wake.** Brief display-off readings no longer force devices to prepare again.
+  Confirmed system wakes still refresh devices.
+- **Huntsman V3 Pro Low-profile TKL 8KHz (`0x02E6`) per-key LED alignment.** Corrected the 6×18 lighting
+  matrix against live hardware so `Esc`, `F1`, `` ` ``, `Tab`, `Caps Lock`, `Enter`, `Left Shift`, `Z`,
+  `Right Shift`, `Left Control`, `Space`, and `Right Alt` light up properly instead of staying dark, and
+  mapped both small round media buttons to their shared `(0, 16)` LED (`Media Buttons`).
 - **A device that missed the switch to custom frames is prepared again.** Preparing a device sends the
   custom-frame effect once, but its answer was never checked, and the one reply it read came 2 ms after the
   request, when the device may still show the previous command's "ok". A lost or busy effect left the device

@@ -16,6 +16,7 @@
 //! producing left click is refused (`left_click_guard`).
 
 use crate::checks::Checks;
+use crate::macros;
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -63,7 +64,7 @@ pub struct Outcome {
 }
 
 impl Outcome {
-    fn value(result: Raw) -> Outcome {
+    pub(crate) fn value(result: Raw) -> Outcome {
         Outcome { result, lighting: Lighting::Unchanged, log: vec![] }
     }
 }
@@ -76,7 +77,7 @@ pub struct Journal {
 /// Where an onboard write got to.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-enum State {
+pub(crate) enum State {
     /// About to send; `after` is what was asked for.
     Pending,
     /// Sent and read back; `after` is what the device now holds. (Entries from before states existed.)
@@ -87,27 +88,27 @@ enum State {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-struct JournalEntry {
-    t: u64,
-    device: String,
-    cmd: String,
+pub(crate) struct JournalEntry {
+    pub t: u64,
+    pub device: String,
+    pub cmd: String,
     #[serde(default)]
-    state: State,
+    pub state: State,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    profile: Option<u8>,
+    pub profile: Option<u8>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    key: Option<u8>,
+    pub key: Option<u8>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    layer: Option<Layer>,
+    pub layer: Option<Layer>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    batch_id: Option<String>,
-    before: String,
-    after: String,
+    pub batch_id: Option<String>,
+    pub before: String,
+    pub after: String,
 }
 
 impl JournalEntry {
     /// A `pending` entry for `cmd` on `def`; the fields the command does not use stay empty.
-    fn new(def: &DeviceDef, cmd: &str) -> JournalEntry {
+    pub fn new(def: &DeviceDef, cmd: &str) -> JournalEntry {
         let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
         JournalEntry {
             t,
@@ -165,7 +166,7 @@ impl Journal {
     }
 
     /// Append `e` with `state`. A journal that cannot be written is logged, not fatal.
-    fn record(&self, e: &JournalEntry, state: State) {
+    pub(crate) fn record(&self, e: &JournalEntry, state: State) {
         let Some(p) = &self.path else { return };
         let line = serde_json::to_string(&JournalEntry { state, ..e.clone() }).unwrap_or_default();
         let res = crate::winsec::open_user_file(p, true).and_then(|mut f| writeln!(f, "{line}"));
@@ -482,6 +483,11 @@ pub fn run(
         Command::ActuationReset(a) => {
             actuation_write(t, def, tid, a.profile, a.all, &a.keys, None, journal, cmd.name())
         }
+        Command::MacroList => macros::list(t, tid),
+        Command::MacroGet(a) => macros::get(t, tid, a.id),
+        Command::MacroCreate(a) => macros::create(t, def, tid, a, journal),
+        Command::MacroReplace(a) => macros::replace(t, def, tid, a, journal),
+        Command::MacroDelete(a) => macros::delete(t, def, tid, a, journal),
         Command::InfoGet => {
             if checks.details.is_none() {
                 let d = read_details(t, def, tid);
@@ -1327,11 +1333,11 @@ fn check_layer(km: &KeymapDef, layer: Layer) -> Result<()> {
 
 /// One key of a key map, on one layer of one profile.
 #[derive(Clone, Copy)]
-struct KeyAt<'a> {
-    km: &'a KeymapDef,
-    key: &'a KeyDef,
-    profile: u8,
-    layer: Layer,
+pub(crate) struct KeyAt<'a> {
+    pub km: &'a KeymapDef,
+    pub key: &'a KeyDef,
+    pub profile: u8,
+    pub layer: Layer,
 }
 
 fn key_of<'a>(def: &'a DeviceDef, key: &str, layer: Layer, profile: u8) -> Result<KeyAt<'a>> {
@@ -1344,7 +1350,7 @@ fn key_of<'a>(def: &'a DeviceDef, key: &str, layer: Layer, profile: u8) -> Resul
     Ok(KeyAt { km, key: k, profile, layer })
 }
 
-fn read_key(t: &mut dyn Transport, tid: u8, at: KeyAt) -> Result<KeyMapping> {
+pub(crate) fn read_key(t: &mut dyn Transport, tid: u8, at: KeyAt) -> Result<KeyMapping> {
     let reply = query_read(t, &at.km.get_report(tid, at.profile, at.key.id, at.layer))?;
     let f = keymap::parse_reply(&reply, at.profile, at.key.id)?;
     Ok(KeyMapping::new(at.profile, at.key.id, at.key.name.clone(), at.layer, f))
@@ -1374,6 +1380,7 @@ fn write_key(
     };
     let steps = |t: &mut dyn Transport, before: &KeyMapping| -> Result<Vec<Step>> {
         left_click_guard(t, tid, def, at, &before.function, f)?;
+        macros::must_exist(t, def, tid, f)?;
         Ok(vec![(format!("{} {}", at.layer.as_str(), at.key.name), vec![report])])
     };
     verified_write(t, journal, w, steps, |b, a, _| {
@@ -1751,6 +1758,8 @@ mod tests {
                 cmd("actuation.dump", json!({})),
                 cmd("actuation.get", json!({"key": "A"})),
                 cmd("info.get", json!({})),
+                cmd("macro.list", json!({})),
+                cmd("macro.get", json!({"id": 1})),
             ] {
                 let _ = run(&mut dev, &def, 0x1F, &c, &j, &mut checks);
             }

@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onMount, untrack, type Component } from 'svelte';
 	import { fade } from 'svelte/transition';
-	import { BatteryMedium, Bell, Bookmark, CircleDot, Cpu, X, Gauge, Info, Layers, Keyboard as KeyboardIcon, LayoutGrid, Lightbulb, Monitor, Mouse, Palette, RectangleHorizontal, Settings as SettingsIcon, SlidersVertical } from '@lucide/svelte';
+	import { BatteryMedium, Bell, Bookmark, CircleDot, Cpu, X, Gauge, Info, Layers, Keyboard as KeyboardIcon, LayoutGrid, Lightbulb, ListOrdered, Monitor, Mouse, Palette, RectangleHorizontal, Settings as SettingsIcon, SlidersVertical } from '@lucide/svelte';
 	import { app, connectedIds, deskSources, loadConfig, pollStatus, scheduleSave } from '#lib/state.svelte.ts';
 	import { daemon, getDesk, onConfigChanged } from '#lib/api.ts';
 	import { pipe, loadDevices, shortName } from '#lib/daemon.svelte.ts';
@@ -17,6 +17,7 @@
 	import DialScreenView from '#lib/views/DialScreenView.svelte';
 	import OnboardEffectsView from '#lib/views/OnboardEffectsView.svelte';
 	import DeviceInfoView from '#lib/views/DeviceInfoView.svelte';
+	import MacrosView from '#lib/views/MacrosView.svelte';
 	import PerformanceView from '#lib/views/PerformanceView.svelte';
 	import PowerView from '#lib/views/PowerView.svelte';
 	import { EXPERIMENTAL, EXPERIMENTAL_TEXT } from '#lib/checks.ts';
@@ -66,6 +67,7 @@
 		const list: Entry[] = [];
 		if (has('keymap')) list.push(t.kind === 'mouse' ? entry('keys', Mouse, 'buttons') : entry('keys', KeyboardIcon));
 		if (has('actuation')) list.push(entry('actuation', SlidersVertical));
+		if (has('macros')) list.push(entry('macros', ListOrdered));
 		if (has('dpi') || has('poll_rate') || has('scroll')) list.push(entry('performance', Gauge));
 		if (has('power')) list.push(entry('power', BatteryMedium));
 		if (has('dial') || has('oled')) list.push(entry('dial', CircleDot));
@@ -306,6 +308,8 @@
 						<KeysView config={app.config} {deviceId} />
 					{:else if feature === 'actuation' && device}
 						<ActuationView config={app.config} {deviceId} />
+					{:else if feature === 'macros' && device}
+						<MacrosView {deviceId} />
 					{:else if feature === 'performance' && device}
 						<PerformanceView {deviceId} />
 					{:else if feature === 'power' && device}

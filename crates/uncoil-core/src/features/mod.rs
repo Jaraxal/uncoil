@@ -14,6 +14,7 @@ pub mod dial;
 pub mod hw_effect;
 pub mod info;
 pub mod keymap;
+pub mod macros;
 pub mod oled;
 pub mod performance;
 pub mod power;
@@ -48,10 +49,12 @@ pub enum Feature {
     Scroll,
     /// Per-key / all-keys analog optical actuation point (`[actuation]`).
     Actuation,
+    /// Macros stored in the device.
+    Macros,
 }
 
 impl Feature {
-    pub const ALL: [Feature; 11] = [
+    pub const ALL: [Feature; 12] = [
         Feature::Lighting,
         Feature::HwEffects,
         Feature::Keymap,
@@ -63,6 +66,7 @@ impl Feature {
         Feature::Power,
         Feature::Scroll,
         Feature::Actuation,
+        Feature::Macros,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -78,6 +82,7 @@ impl Feature {
             Feature::Power => "power",
             Feature::Scroll => "scroll",
             Feature::Actuation => "actuation",
+            Feature::Macros => "macros",
         }
     }
 }
