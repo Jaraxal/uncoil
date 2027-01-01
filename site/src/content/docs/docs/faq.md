@@ -37,7 +37,7 @@ them), so you can check yours.
 
 What uncoil doesn't do yet:
 
-- macros;
+- media keys and cursor moves inside macros, and freeing the space deleted macros used;
 - what each command-dial mode does, and custom images on the BlackWidow's dial screen (uncoil sets the active
   mode and the screen's brightness);
 - switching onboard profiles;
@@ -51,6 +51,10 @@ rate, battery, the sleep timer and the scroll wheel (tactile or free spin, accel
 too, from OpenRazer's documented commands. DPI, stages, poll rate, scroll mode and Smart Reel are
 confirmed on the Basilisk V3 Pro (2026-10-07); for the rest uncoil reads each value first and won't change it unless the read
 makes sense.
+
+Macros are stored in the keyboard or mouse and made in the app or with `uncoil macro`. The format comes from two
+other open projects that checked it on a Basilisk V3, and a simple macro is confirmed on the Basilisk V3 Pro.
+The BlackWidow V4 Pro 75% isn't confirmed yet, so uncoil checks its macro memory first. Don't put passwords in a macro: anyone with the device can read it.
 
 Anything already stored in a device's own memory stays there after Synapse is uninstalled. If you need one of
 the above occasionally, you can install Synapse, make the change, quit it properly, and uninstall it again.
