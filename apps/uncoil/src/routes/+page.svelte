@@ -201,6 +201,13 @@
 		if (s.memory_bytes) parts.push(mb(s.memory_bytes), `${s.cpu_percent.toFixed(1)}% CPU`);
 		return { state: 'running', text: parts.join(' · ') };
 	});
+	const engineTitle = $derived.by(() => {
+		const s = app.status;
+		if (!s) return engine.text;
+		const engineVer = s.build ? `${s.version} (${s.build})` : `${s.version} (no build info)`;
+		const differs = s.version !== __APP_VERSION__ || (s.build ?? '') !== __APP_BUILD__;
+		return `${engine.text} · Engine ${engineVer}${differs ? ' (app build differs)' : ''}`;
+	});
 
 	// Cmd/Ctrl+1..9 switch the top tabs; Cmd/Ctrl+, opens settings.
 	function onkeydown(e: KeyboardEvent) {
@@ -242,7 +249,7 @@
 			{/each}
 		</nav>
 		<div class="right">
-			<span class="engine" title={engine.text} aria-live="polite"
+			<span class="engine" title={engineTitle} aria-live="polite"
 				><span class="dot" class:on={engine.state === 'running'} class:warn={engine.state === 'stopped'}></span><span class="long">{engine.text}</span><span class="short"
 					>{engine.state === 'running' ? 'Running' : engine.state === 'stopped' ? 'Engine off' : '…'}</span
 				></span

@@ -25,6 +25,10 @@ may change config and device-file formats; such changes are called out under **C
 
 ### Added
 
+- **Build metadata for tracking version drift.** `uncoild`, the `uncoil` CLI (`uncoil version` / `--version`
+  and `uncoil status`), startup entries in `uncoild.log`, and the desktop app's About view and engine status
+  tooltip now include the short git commit hash and UTC build date (for example, `0.1.0 (42e1a4a, 2026-12-31)`).
+  `uncoil status` and About flag mismatches when the running engine's version or build differs.
 - **Saved looks.** Save the desk's lighting under a name on the app's new Looks page, and put it back with one
   click, from the tray menu or with `uncoil look NAME`.
   - A look can switch on by itself while a game or app is in front, and the desk goes back to what it had

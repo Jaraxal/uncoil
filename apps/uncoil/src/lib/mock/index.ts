@@ -75,6 +75,7 @@ function status(): Status {
 	return {
 		pid: 14872,
 		version: '0.1.0',
+		build: __APP_BUILD__ || undefined,
 		started_unix: now - 3 * 3600 - 17 * 60,
 		updated_unix: now,
 		display: 'on',

@@ -12,7 +12,9 @@
 //! * [`ipc`]     — the daemon's control-pipe protocol, shared by the CLI and the GUI
 //! * [`look`]    — named copies of the desk's lighting: using, matching to programs, sharing as a file
 //! * [`owners`]  — programs that light PC parts themselves, and which devices uncoil leaves them
+//! * [`build_info`] — compile-time version, git commit hash, and UTC build date
 
+pub mod build_info;
 pub mod color;
 pub mod config;
 pub mod device;
