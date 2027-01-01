@@ -32,7 +32,9 @@ pub const TURN: Duration = Duration::from_millis(20);
 pub enum Opened {
     /// Created it, or opened the one another program created.
     Shared,
-    /// Neither possible (or not Windows): uncoil runs without it.
+    /// The platform has no shared Razer lock.
+    NotNeeded,
+    /// Neither possible on Windows: uncoil runs without it.
     Without(String),
 }
 
@@ -90,7 +92,7 @@ impl RazerLock {
         #[cfg(not(windows))]
         {
             let _ = name;
-            RazerLock { opened: Opened::Without("not needed on this OS".into()) }
+            RazerLock { opened: Opened::NotNeeded }
         }
     }
 

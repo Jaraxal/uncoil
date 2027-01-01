@@ -2,6 +2,83 @@
 //! ([`Rescan`]) and sending a frame the device already shows ([`Shown`]).
 
 use std::time::{Duration, Instant};
+use uncoil_hid::display::DisplayState;
+
+/// Debounces brief `DisplayState::Off` glitches (e.g. external monitor HPD flickers) while reporting wakes
+/// immediately and honouring confirmed OS sleep/wake cycles even when shorter than the debounce window.
+pub struct DisplayFilter {
+    effective: DisplayState,
+    off_since: Option<Instant>,
+    debounce: Duration,
+    last_system_wakes: u32,
+}
+
+impl DisplayFilter {
+    pub fn new(initial: DisplayState, debounce: Duration, system_wakes: u32) -> Self {
+        Self { effective: initial, off_since: None, debounce, last_system_wakes: system_wakes }
+    }
+
+    /// Returns `(effective_state, logged_transition, should_bump_wake)`.
+    pub fn update(
+        &mut self,
+        raw: DisplayState,
+        system_wakes: u32,
+        now: Instant,
+    ) -> (DisplayState, Option<DisplayState>, bool) {
+        let sys_woke = system_wakes != self.last_system_wakes;
+        self.last_system_wakes = system_wakes;
+        if raw == DisplayState::Off {
+            if self.effective != DisplayState::Off {
+                let since = *self.off_since.get_or_insert(now);
+                if now.duration_since(since) >= self.debounce {
+                    self.effective = DisplayState::Off;
+                    self.off_since = None;
+                    return (self.effective, Some(DisplayState::Off), sys_woke);
+                }
+            }
+            return (self.effective, None, sys_woke);
+        }
+        self.off_since = None;
+        if raw != self.effective {
+            let was_off = self.effective == DisplayState::Off;
+            self.effective = raw;
+            return (self.effective, Some(raw), was_off || sys_woke);
+        }
+        (self.effective, None, sys_woke)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Backoff {
+    initial: Duration,
+    max: Duration,
+    next_delay: Duration,
+    next_at: Option<Instant>,
+}
+
+impl Backoff {
+    pub fn new(initial: Duration, max: Duration) -> Self {
+        Self { initial, max, next_delay: initial, next_at: None }
+    }
+
+    pub fn due(&self, now: Instant) -> bool {
+        self.next_at.is_none_or(|t| now >= t)
+    }
+
+    pub fn first_attempt(&self) -> bool {
+        self.next_at.is_none()
+    }
+
+    pub fn fail(&mut self, now: Instant) {
+        self.next_at = Some(now + self.next_delay);
+        self.next_delay = self.next_delay.saturating_mul(2).min(self.max);
+    }
+
+    pub fn reset(&mut self) {
+        self.next_delay = self.initial;
+        self.next_at = None;
+    }
+}
 
 /// How often a known device that is not open yet is tried again (a receiver whose mouse was on its cable, a
 /// device another program held), and how often the bus is listed when Windows sends no device notices.
@@ -118,6 +195,60 @@ mod tests {
     use super::*;
 
     const MS: Duration = Duration::from_millis(1);
+
+    #[test]
+    fn display_filter_debounces_glitches_and_reports_system_wakes() {
+        let t0 = Instant::now();
+        let mut f = DisplayFilter::new(DisplayState::On, Duration::from_secs(3), 0);
+        // 2 s blip to Off does not transition or trigger a wake.
+        assert_eq!(f.update(DisplayState::Off, 0, t0), (DisplayState::On, None, false));
+        assert_eq!(f.update(DisplayState::Off, 0, t0 + Duration::from_secs(2)), (DisplayState::On, None, false));
+        assert_eq!(f.update(DisplayState::On, 0, t0 + Duration::from_millis(2100)), (DisplayState::On, None, false));
+        // Sustained Off transitions once debounce elapses, and waking triggers immediately.
+        let t1 = t0 + Duration::from_secs(10);
+        assert_eq!(f.update(DisplayState::Off, 0, t1), (DisplayState::On, None, false));
+        assert_eq!(
+            f.update(DisplayState::Off, 0, t1 + Duration::from_secs(3)),
+            (DisplayState::Off, Some(DisplayState::Off), false)
+        );
+        assert_eq!(
+            f.update(DisplayState::On, 0, t1 + Duration::from_secs(4)),
+            (DisplayState::On, Some(DisplayState::On), true)
+        );
+        // Confirmed OS sleep/wake still wakes even if raw stayed On across polls.
+        assert_eq!(f.update(DisplayState::On, 1, t1 + Duration::from_secs(5)), (DisplayState::On, None, true));
+    }
+
+    #[test]
+    fn backoff_doubles_caps_and_resets() {
+        let t0 = Instant::now();
+        let mut b = Backoff::new(Duration::from_secs(1), Duration::from_secs(3));
+        assert!(b.due(t0));
+        b.fail(t0);
+        assert!(!b.due(t0 + Duration::from_millis(999)));
+        assert!(b.due(t0 + Duration::from_secs(1)));
+        b.fail(t0 + Duration::from_secs(1));
+        assert!(!b.due(t0 + Duration::from_millis(2999)));
+        assert!(b.due(t0 + Duration::from_secs(3)));
+        b.fail(t0 + Duration::from_secs(3));
+        assert!(!b.due(t0 + Duration::from_millis(5999)));
+        assert!(b.due(t0 + Duration::from_secs(6)));
+        b.reset();
+        assert!(b.due(t0));
+    }
+
+    #[test]
+    fn wake_preparation_stays_at_the_initial_retry_interval() {
+        let mut now = Instant::now();
+        let interval = crate::PREPARE_RETRY;
+        let mut retry = Backoff::new(interval, interval);
+        for _ in 0..20 {
+            assert!(retry.due(now));
+            retry.fail(now);
+            assert!(!retry.due(now + interval - MS));
+            now += interval;
+        }
+    }
 
     #[test]
     fn with_notices_the_bus_is_listed_once_a_minute_and_after_a_change() {

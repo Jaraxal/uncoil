@@ -98,6 +98,13 @@ may change config and device-file formats; such changes are called out under **C
 
 ### Fixed
 
+- **Device recovery.** Preparing one device no longer blocks the daemon loop. The daemon backs off
+  when a device fails to open and retries transient HID timeouts. A wake clears open backoff and
+  devices already connected retry preparation every second. Wireless lighting follows the receiver's
+  configured reply delay, so the Naga V3 Pro runs at up to about 10 fps over its receiver.
+- **Unknown devices.** The Barracuda V2 Pro (`0x0592`) no longer appears in the unknown-device list.
+- **macOS display wake.** Brief display-off readings no longer force devices to prepare again.
+  Confirmed system wakes still refresh devices.
 - **Huntsman V3 Pro Low-profile TKL 8KHz (`0x02E6`) per-key LED alignment.** Corrected the 6×18 lighting
   matrix against live hardware so `Esc`, `F1`, `` ` ``, `Tab`, `Caps Lock`, `Enter`, `Left Shift`, `Z`,
   `Right Shift`, `Left Control`, `Space`, and `Right Alt` light up properly instead of staying dark, and
