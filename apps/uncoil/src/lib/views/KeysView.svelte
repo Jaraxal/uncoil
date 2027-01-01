@@ -25,10 +25,12 @@
 		actionName,
 		describeFunction,
 		gelFor,
+		isPrintScreenEvent,
 		keyTitle,
 		modifierFromCode,
 		orderModifiers,
 		parseSpec,
+		resolveCapturedModifiers,
 		searchAliasesFor,
 		shortLabel,
 		toSpec,
@@ -380,6 +382,7 @@
 	$effect(() => {
 		if (!capturing) return;
 		const onKeyDown = (e: KeyboardEvent) => {
+			if (!capturing) return;
 			e.preventDefault();
 			e.stopPropagation();
 			e.stopImmediatePropagation();
@@ -399,21 +402,19 @@
 				captureError = 'That key cannot be mapped here. Press another key or Esc to cancel.';
 				return;
 			}
-			const activeMods = new Set<string>();
-			for (const m of heldMods) {
-				if ((m === 'lctrl' || m === 'rctrl') && e.ctrlKey) activeMods.add(m);
-				if ((m === 'lshift' || m === 'rshift') && e.shiftKey) activeMods.add(m);
-				if ((m === 'lalt' || m === 'ralt') && e.altKey) activeMods.add(m);
-				if ((m === 'lwin' || m === 'rwin') && e.metaKey) activeMods.add(m);
-			}
-			if (e.ctrlKey && !activeMods.has('lctrl') && !activeMods.has('rctrl')) activeMods.add('lctrl');
-			if (e.shiftKey && !activeMods.has('lshift') && !activeMods.has('rshift')) activeMods.add('lshift');
-			if (e.altKey && !activeMods.has('lalt') && !activeMods.has('ralt')) activeMods.add('lalt');
-			if (e.metaKey && !activeMods.has('lwin') && !activeMods.has('rwin')) activeMods.add('lwin');
-			draft = { type: 'key', key: usage, mods: orderModifiers(activeMods) };
+			draft = { type: 'key', key: usage, mods: resolveCapturedModifiers(heldMods, e) };
 			stopCapture(true);
 		};
 		const onKeyUp = (e: KeyboardEvent) => {
+			if (!capturing) return;
+			if (isPrintScreenEvent(e)) {
+				e.preventDefault();
+				e.stopPropagation();
+				e.stopImmediatePropagation();
+				draft = { type: 'key', key: 'PRINT_SCREEN', mods: resolveCapturedModifiers(heldMods, e) };
+				stopCapture(true);
+				return;
+			}
 			const mod = modifierFromCode(e.code);
 			if (mod && heldMods.includes(mod)) {
 				heldMods = heldMods.filter((x) => x !== mod);

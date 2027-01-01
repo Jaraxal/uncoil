@@ -148,6 +148,29 @@ export const CODE_TO_USAGE: Record<string, string> = {
 /** Map a DOM `KeyboardEvent.code` for a modifier key to its spec token, or null. */
 export const modifierFromCode = (code: string): string | null => CODE_TO_MOD[code] ?? null;
 
+/** True when a DOM KeyboardEvent represents Print Screen (which Windows browsers often emit on keyup only). */
+export const isPrintScreenEvent = (e: { code?: string; key?: string }): boolean =>
+	e.code === 'PrintScreen' || e.key === 'PrintScreen';
+
+/** Combine tracked left/right held modifiers with the event's modifier flags in canonical bit order. */
+export function resolveCapturedModifiers(
+	heldMods: readonly string[],
+	e: { ctrlKey: boolean; shiftKey: boolean; altKey: boolean; metaKey: boolean }
+): string[] {
+	const activeMods = new Set<string>();
+	for (const m of heldMods) {
+		if ((m === 'lctrl' || m === 'rctrl') && e.ctrlKey) activeMods.add(m);
+		if ((m === 'lshift' || m === 'rshift') && e.shiftKey) activeMods.add(m);
+		if ((m === 'lalt' || m === 'ralt') && e.altKey) activeMods.add(m);
+		if ((m === 'lwin' || m === 'rwin') && e.metaKey) activeMods.add(m);
+	}
+	if (e.ctrlKey && !activeMods.has('lctrl') && !activeMods.has('rctrl')) activeMods.add('lctrl');
+	if (e.shiftKey && !activeMods.has('lshift') && !activeMods.has('rshift')) activeMods.add('lshift');
+	if (e.altKey && !activeMods.has('lalt') && !activeMods.has('ralt')) activeMods.add('lalt');
+	if (e.metaKey && !activeMods.has('lwin') && !activeMods.has('rwin')) activeMods.add('lwin');
+	return orderModifiers(activeMods);
+}
+
 /** Map a DOM `KeyboardEvent.code` for a non-modifier key to a canonical HID usage name, or null. */
 export function usageFromCode(code: string): string | null {
 	const keyMatch = /^Key([A-Z])$/.exec(code);
