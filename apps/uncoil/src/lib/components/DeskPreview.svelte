@@ -315,10 +315,7 @@
 {#if desk.length}
 	<!-- svelte-ignore a11y_no_static_element_interactions -->
 	<div
-		class="fit"
-		class:panning
-		class:pickable={!arranging && !!onpick}
-		class:choosable={!arranging && !onpick && !!ondevice}
+		class={['fit', { panning, pickable: !arranging && !!onpick, choosable: !arranging && !onpick && !!ondevice }]}
 		bind:this={fitEl}
 		onpointerdown={down}
 		onpointermove={move}
@@ -327,8 +324,7 @@
 		ondblclick={(e) => e.target === fitEl && fit()}
 	>
 		<div
-			class="desk device-finish"
-			class:arranging
+			class={['desk device-finish', { arranging }]}
 			bind:this={deskEl}
 			style:aspect-ratio="{bounds.w} / {bounds.h}"
 			style:--ar={bounds.w / bounds.h}
@@ -338,7 +334,7 @@
 			aria-label={arranging ? 'Your desk. Drag a device, or focus it and use the arrow keys, to move it.' : interactive ? (pickLabel ?? 'Your desk') : 'Your desk, lit with the current effect'}
 		>
 			{#each order as { d, i } (d.id)}
-				<div class="dev" class:away={away.has(d.id)} class:mouse={!traced(d) && !dock(d) && d.kind !== 'mousemat' && d.kind !== 'keyboard'} style={box(frame(d))} style:translate={shiftOf(d.id)}>
+				<div class={['dev', { away: away.has(d.id), mouse: !traced(d) && !dock(d) && d.kind !== 'mousemat' && d.kind !== 'keyboard' }]} style={box(frame(d))} style:translate={shiftOf(d.id)}>
 					{#if d.kind === 'mousemat'}
 						<MatArt device={d} colors={colors[i] ?? []} />
 					{:else if d.kind === 'keyboard'}
@@ -355,24 +351,23 @@
 				</div>
 			{/each}
 			{#if pcBox}
-				<div class="dev pc" class:away={pcAway} style={box(pcBox)} style:translate={pcShift}>
+				<div class={['dev pc', { away: pcAway }]} style={box(pcBox)} style:translate={pcShift}>
 					<PcInterior {parts} color={pcColor} />
 				</div>
 			{/if}
 			{#if !arranging}
 				{#each desk as d (d.id)}
-					{#if chosen?.has(d.id) && !isPc(d.id)}<span class="chosen" class:mat-mark={d.kind === 'mousemat'} style={chosenBox(d)}></span>{/if}
+					{#if chosen?.has(d.id) && !isPc(d.id)}<span class={['chosen', { 'mat-mark': d.kind === 'mousemat' }]} style={chosenBox(d)}></span>{/if}
 				{/each}
 				{#if pcChosen && pcBox}<span class="chosen" style={box({ x: pcBox.x - 0.15, y: pcBox.y - 0.15, w: pcBox.w + 0.3, h: pcBox.h + 0.3 })}></span>{/if}
 				{#each outlines as o (o.key)}
-					<span class="mark" class:mat-mark={o.mat} style={o.style}></span>
+					<span class={['mark', { 'mat-mark': o.mat }]} style={o.style}></span>
 				{/each}
 			{:else}
 				{#each items as it (it.key)}
 					<button
 						type="button"
-						class="handle"
-						class:held={drag?.key === it.key}
+						class={['handle', { held: drag?.key === it.key }]}
 						style={box(it.box)}
 						style:translate={drag?.key === it.key ? `calc(var(--u) * ${drag.dx}) calc(var(--u) * ${drag.dy})` : undefined}
 						aria-label="Move {it.label}"
@@ -389,7 +384,7 @@
 
 		<div class="tools" role="toolbar" aria-label="Desk view">
 			{#if onmove}
-				<button type="button" class="tool" class:on={arranging} aria-pressed={arranging} onclick={() => (arranging = !arranging)} title="Move devices to where they sit on your desk; the effects follow">
+				<button type="button" class={['tool', { on: arranging }]} aria-pressed={arranging} onclick={() => (arranging = !arranging)} title="Move devices to where they sit on your desk; the effects follow">
 					<Move size={14} />{arranging ? 'Done' : 'Arrange'}
 				</button>
 				{#if arranging && onreset}

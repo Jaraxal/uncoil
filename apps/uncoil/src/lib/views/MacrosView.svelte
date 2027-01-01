@@ -202,7 +202,7 @@
 							<WriteButton quiet label="Delete" warning="This removes the macro from the {word}. You can't undo it here." disabled={isLocked} {busy} onconfirm={() => write('macro.delete')} />
 						{/if}
 					</div>
-					{#if outcome}<p class="outcome" class:bad={!outcome.ok} role="status" in:fade={{ duration: ms(160) }}>{outcome.text}</p>{/if}
+					{#if outcome}<p class={['outcome', { bad: !outcome.ok }]} role="status" in:fade={{ duration: ms(160) }}>{outcome.text}</p>{/if}
 				</div>
 			{/if}
 		{/snippet}

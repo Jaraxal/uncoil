@@ -155,7 +155,7 @@
 						{/if}
 					</fieldset>
 					<WriteButton label="Save to mouse" warning="These are saved in the mouse's own memory. Move the sliders back and save again to undo." disabled={!dirty || isLocked} {busy} onconfirm={save} />
-					{#if outcome}<p class="outcome" class:bad={!outcome.ok} role="status" in:fade={{ duration: ms(160) }}>{outcome.text}</p>{/if}
+					{#if outcome}<p class={['outcome', { bad: !outcome.ok }]} role="status" in:fade={{ duration: ms(160) }}>{outcome.text}</p>{/if}
 				</section>
 			</div>
 		{:else}

@@ -156,7 +156,7 @@
 			{/if}
 			<ul>
 				{#each displayOrder as { l, i } (i)}
-					<li class:sel={i === selected} class:off={!l.enabled}>
+					<li class={{ sel: i === selected, off: !l.enabled }}>
 						<button type="button" class="pick" aria-pressed={i === selected} onclick={() => (selected = i)}>
 							<span class="mini" style:background={swatchFor(l.effect)}></span>
 							<span class="lname">{l.name}</span>
@@ -193,7 +193,7 @@
 							onchange={setMaskKind}
 						/>
 						{#if layer.mask.kind === 'devices'}
-							{@const ids = layer.mask.ids}
+							{const ids = $derived(layer.mask.ids)}
 							{#if preview.state.desk.length === 0}
 								<p class="note">No devices detected yet.</p>
 							{:else}

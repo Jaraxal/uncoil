@@ -120,7 +120,7 @@
 {/snippet}
 
 {#snippet litFan(p: Part, x: number, y: number)}
-	<g class="part" class:sel={sel(p)} {...act(p, `Fan: ${p.zone}, ${p.deviceName}`)}>
+	<g class={['part', { sel: sel(p) }]} {...act(p, `Fan: ${p.zone}, ${p.deviceName}`)}>
 		<title>Fan: {p.deviceName}</title>
 		{@render fan(x, y)}
 		{#each ring(x, y, 50, p.leds.length) as d, k (k)}<path class="led" {d} style:stroke={c(p, k)} />{/each}
@@ -170,8 +170,8 @@
 
 		<!-- memory: empty slots stay dark; each stick its heat spreader and light bar -->
 		{#each ram as p, i (p.device + p.leds[0])}
-			{@const x = DIMM[i]}
-			<g class="part" class:sel={sel(p)} {...act(p, `Memory: ${p.deviceName}`)}>
+			{const x = $derived(DIMM[i])}
+			<g class={['part', { sel: sel(p) }]} {...act(p, `Memory: ${p.deviceName}`)}>
 				<title>Memory: {p.deviceName}</title>
 				<rect class="stick" x={x - 1} y="184" width="11" height="126" rx="2" />
 				{#each run(x + 4.5, 190, x + 4.5, 250, p.leds.length) as d, k (k)}<path class="led thin" {d} style:stroke={c(p, k)} />{/each}
@@ -181,7 +181,7 @@
 
 		<!-- the motherboard's own LEDs: down the I/O shroud, then along the chipset -->
 		{#if board.length}
-			<g class="part" class:sel={board.some(sel)} {...act(board[0], `Motherboard: ${board[0].deviceName}`)}>
+			<g class={['part', { sel: board.some(sel) }]} {...act(board[0], `Motherboard: ${board[0].deviceName}`)}>
 				<title>Motherboard: {board[0].deviceName}</title>
 				{#each boardLeds.slice(0, boardHalf) as { p, k }, i (i)}<path class="led" d={shroudRun[i]} style:stroke={c(p, k)} />{/each}
 				{#each boardLeds.slice(boardHalf) as { p, k }, i (i)}<path class="led thin" d={chipRun[i]} style:stroke={c(p, k)} />{/each}
@@ -199,14 +199,14 @@
 			<rect class="radiator" x="166" y="142" width="352" height="16" rx="3" fill="url(#{uid}-fins)" />
 		{/if}
 		{#if radiators.length}
-			<g class="part" class:sel={radiators.some(sel)} {...act(radiators[0], `Radiator: ${radiators[0].deviceName}`)}>
+			<g class={['part', { sel: radiators.some(sel) }]} {...act(radiators[0], `Radiator: ${radiators[0].deviceName}`)}>
 				<title>Radiator: {radiators[0].deviceName}</title>
 				{#each runOf(radiators, 176, 162, 508, 162) as s, i (i)}<path class="led thin" d={s.d} style:stroke={c(s.p, s.k)} />{/each}
 				{@render outline(162, 138, 360, 30)}
 			</g>
 		{/if}
 		{#each pumps.slice(0, 1) as p (p.device + p.leds[0])}
-			<g class="part" class:sel={sel(p)} {...act(p, `Cooler pump: ${p.deviceName}`)}>
+			<g class={['part', { sel: sel(p) }]} {...act(p, `Cooler pump: ${p.deviceName}`)}>
 				<title>Cooler pump: {p.deviceName}</title>
 				<rect class="pump" x="130" y="214" width="70" height="70" rx="16" />
 				<circle class="lcd" cx="165" cy="249" r="20" />
@@ -223,7 +223,7 @@
 			<rect class="shell" x="330" y="312" width="26" height="8" rx="2" />
 		{/snippet}
 		{#if gpu.length}
-			<g class="part" class:sel={gpu.some(sel)} {...act(gpu[0], `Graphics card: ${gpu[0].deviceName}`)}>
+			<g class={['part', { sel: gpu.some(sel) }]} {...act(gpu[0], `Graphics card: ${gpu[0].deviceName}`)}>
 				<title>Graphics card: {gpu[0].deviceName}</title>
 				{@render card()}
 				{#each runOf(gpu, 76, 326, 350, 326) as s, i (i)}<path class="led" d={s.d} style:stroke={c(s.p, s.k)} />{/each}
@@ -247,7 +247,7 @@
 			{@render litFan(p, x, y)}
 		{/each}
 		{#if other.length}
-			<g class="part" class:sel={other.some(sel)} {...act(other[0], 'Other lighting')}>
+			<g class={['part', { sel: other.some(sel) }]} {...act(other[0], 'Other lighting')}>
 				<title>Other lighting</title>
 				{#each runOf(other, 34, 476, 440, 476) as s, i (i)}<path class="led thin" d={s.d} style:stroke={c(s.p, s.k)} />{/each}
 				{@render outline(28, 468, 418, 16)}

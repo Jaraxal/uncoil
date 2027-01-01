@@ -46,7 +46,7 @@
 </script>
 
 {#if pending.length}
-	<div class="notice" class:compact role="region" aria-label="Check before changing settings" out:fade={{ duration: ms(140) }}>
+	<div class={['notice', { compact }]} role="region" aria-label="Check before changing settings" out:fade={{ duration: ms(140) }}>
 		<span class="icon" aria-hidden="true"><ShieldCheck size={18} strokeWidth={1.75} /></span>
 		<div class="text">
 			{#if failed.length}

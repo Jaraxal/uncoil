@@ -23,7 +23,7 @@
 		}}
 	>
 		<span class="text">{label}</span>
-		<span class="track" class:on={checked} aria-hidden="true"><span class="knob"></span></span>
+		<span class={['track', { on: checked }]} aria-hidden="true"><span class="knob"></span></span>
 	</button>
 	{#if hint}
 		<p class="hint" id="{id}-hint">{hint}</p>

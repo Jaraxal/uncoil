@@ -29,7 +29,7 @@
 	const pct = $derived(((value - min) / (max - min)) * 100);
 </script>
 
-<div class="slider" class:disabled>
+<div class={['slider', { disabled }]}>
 	<div class="head">
 		<label class="label" for={id}>{label}</label>
 		<output class="num" for={id}>{format(value)}</output>
