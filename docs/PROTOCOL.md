@@ -231,7 +231,7 @@ gated in `devices/experimental/`):
 | device | USB | transport / matrix | verified findings |
 |---|---|---|---|
 | Leviathan V2 X | `0x054A` (wired) | interface 0, usage `0x0C`/`0x01`, feature `report_id = 0x07`, txn `0x1F` | `0F/80` returns `[0, 0x32, 0x03, 1, 14]` (whole-device `led = 0`, 1×14 zones); live lighting and 2/2 read-only checks passed |
-| Huntsman V3 Pro Low-profile TKL 8KHz | `0x02E6` (wired) | interface 3, usage `0x0C`/`0x01`, txn `0x1F` (frame/effect `0x3F`, device `0xFF`) | firmware 1.01; `0F/80` reports region `led = 5` as 6×18; live lighting and 4/4 read-only checks passed; physical LED column alignment and onboard writes unconfirmed |
+| Huntsman V3 Pro Low-profile TKL 8KHz | `0x02E6` (wired) | interface 3, usage `0x0C`/`0x01`, txn `0x1F` (frame/effect `0x3F`, device `0xFF`) | firmware 1.01; `0F/80` reports region `led = 5` as 6×18; live lighting and 4/4 read-only checks passed (2026-12-25); physical 6×18 LED column alignment verified via live per-column colour probes (2027-01-01: main keys start at col 0, blanks at (0,10)/(0,15)/(1,13)/(2,14)/(3,12)/(4,1)/(4,12)/(5,13), both small media buttons share (0,16)); onboard writes unconfirmed |
 | Naga V3 Pro | `0x00E7` (wired), `0x00E8` (dongle) | both interface 3, usage `0x01`/`0x03`, txn `0x1F` (dongle `reply_wait_us = 99900`) | 1×3 lighting (Logo, Scroll Wheel, Numpad); HyperScroll Gen-2 `02/30`/`02/B0` with mode `2` = precision tactile; live lighting and 8/8 read-only checks passed on both endpoints |
 
 ## Input reports (keyboard, vendor collection)
