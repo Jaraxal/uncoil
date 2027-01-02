@@ -174,6 +174,8 @@ export interface DeviceStatus {
 export interface Status {
 	pid: number;
 	version: string;
+	/** Short build metadata (commit hash and UTC build date). Missing from older engines. */
+	build?: string;
 	started_unix: number;
 	updated_unix: number;
 	display: string;

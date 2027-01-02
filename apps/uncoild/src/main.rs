@@ -192,7 +192,7 @@ fn pipe_name(default: &str) -> String {
 
 fn main() -> Result<()> {
     if std::env::args().any(|a| a == "--version") {
-        println!("uncoild {}", env!("CARGO_PKG_VERSION"));
+        println!("uncoild {}", uncoil_core::build_info::full_version());
         return Ok(());
     }
     if std::env::args().any(|a| a == "--fake") {
@@ -225,7 +225,7 @@ fn main() -> Result<()> {
     }
     log::line(&format!(
         "start uncoild {} ({}), control pipe {name}",
-        env!("CARGO_PKG_VERSION"),
+        uncoil_core::build_info::full_version(),
         if elevated { "elevated" } else { "not elevated" }
     ));
     match hardened {
@@ -794,7 +794,8 @@ fn fake_mode() -> Result<()> {
         control::spawn_fake(&registry, d, journal.clone());
     }
     let status = Status {
-        version: env!("CARGO_PKG_VERSION").into(),
+        version: uncoil_core::build_info::VERSION.into(),
+        build: uncoil_core::build_info::build_option(),
         unknown_devices: fake::unknown_devices(),
         conflicts: fake::conflicts(),
         ..Default::default()
@@ -819,7 +820,8 @@ fn write_status(shared: &Shared, started: u64, ds: DisplayState, me: &mut selfst
     devices.sort_by(|a, b| a.name.cmp(&b.name));
     let st = Status {
         pid: std::process::id(),
-        version: env!("CARGO_PKG_VERSION").into(),
+        version: uncoil_core::build_info::VERSION.into(),
+        build: uncoil_core::build_info::build_option(),
         started_unix: started,
         updated_unix: unix_now(),
         display: ds.as_str().into(),

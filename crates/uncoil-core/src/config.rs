@@ -288,6 +288,9 @@ impl Config {
 pub struct Status {
     pub pid: u32,
     pub version: String,
+    /// Short build metadata (commit hash and UTC build date), e.g. `"42e1a4a, 2026-12-31"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build: Option<String>,
     pub started_unix: u64,
     pub updated_unix: u64,
     pub display: String,
