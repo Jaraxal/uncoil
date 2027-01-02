@@ -36,6 +36,10 @@ may change config and device-file formats; such changes are called out under **C
   Running a newer one updates all three and keeps your install options (an `uncoil-openrgb` task stays as it
   was, on or off); uninstalling removes all three. The separate `uncoild.exe` and `install-task.ps1` remain for
   installing without the app. `install-task.ps1` has a new `-KeepOptions` switch for updating the same way.
+- **Keyboard actuation points.** Set press depth for all keys or selected keys in a hardware profile
+  on the Razer Huntsman V3 Pro Low-profile TKL 8KHz. The app and CLI verify writes by reading them back
+  and can restore original values from the journal. The writable range is 0.1–2.7 mm on firmware 1.01.
+  At 2.8 mm, tested keys did not register when fully pressed.
 - **Macros.** Create, change and delete macros stored in the keyboard or mouse, from a new Macros page (typed
   or recorded) or `uncoil macro`, and give them to a key: once, while held, or on and off. They play without
   uncoil. The format is prior art from secbird and razerqdhid. A simple macro is confirmed on the Basilisk V3 Pro;
