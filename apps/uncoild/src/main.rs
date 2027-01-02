@@ -630,7 +630,7 @@ fn spawn_renderer(shared: Arc<Shared>, dev: LiveDevice) {
                     }
                 }
                 let wireless_asleep = wireless.as_ref().is_some_and(pace::WirelessWatch::is_asleep);
-                if needs_prepare && !dark && hw.is_none() && prepare_retry.due(start) {
+                if needs_prepare && hw.is_none() && prepare_retry.due(start) {
                     shown.forget();
                     let res = dev.prepare();
                     match res {
