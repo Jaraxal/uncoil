@@ -3,14 +3,18 @@
 	import Workspace from '#lib/components/Workspace.svelte';
 	import { pageTitle } from '#lib/pages.ts';
 	import { openExternal as open } from '#lib/api.ts';
+	import { buildMatches } from '#lib/build.ts';
 	import { app } from '#lib/state.svelte.ts';
 
 	const REPO = 'https://github.com/justinthevoid/uncoil';
 	const s = $derived(app.status);
 	const mb = (b: number) => (b / 1048576).toFixed(1);
+	const appVersion = __APP_BUILD__ ? `${__APP_VERSION__} (${__APP_BUILD__})` : __APP_VERSION__;
+	const engineVersion = $derived(s ? (s.build ? `${s.version} (${s.build})` : `${s.version} (no build info)`) : '');
+	const mismatch = $derived(!!s && !buildMatches(s.version, s.build, __APP_VERSION__, __APP_BUILD__));
 </script>
 
-<Workspace title={pageTitle('about')} subtitle="Version {__APP_VERSION__}{s?.version && s.version !== __APP_VERSION__ ? ` (engine ${s.version}; update one to match)` : ''} · free and open source (GPL-3.0-or-later)">
+<Workspace title={pageTitle('about')} subtitle="Version {appVersion}{mismatch ? ` (engine ${engineVersion}; update one to match)` : ''} · free and open source (GPL-3.0-or-later)">
 	<section class="card">
 		<p class="lead">A small background engine that runs your Razer lighting, and this app to adjust it. Close the app whenever you like; the engine keeps running on its own.</p>
 		<p>Changes saved into the devices themselves, like Fn+P for Print Screen, keep working even without uncoil.</p>

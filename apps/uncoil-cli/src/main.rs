@@ -5,6 +5,7 @@
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::Value;
 use std::collections::BTreeMap;
+use uncoil_core::build_info;
 use uncoil_core::config::{Config, Status};
 use uncoil_core::device::{Kind, Support};
 use uncoil_core::features::actuation::{format_mm, parse_mm};
@@ -27,6 +28,7 @@ uncoil — talk to the uncoil daemon (uncoild)
 usage: uncoil [--json] [--pipe NAME] <command>
 
   status                               daemon status and its own footprint
+  version                              CLI version and build metadata (also: --version, -V)
   devices                              connected devices
   caps [DEVICE] [--probe]              what a device supports (--probe: ask the device too)
 
@@ -108,6 +110,7 @@ On experimental devices those writes also wait for the matching read-only check 
 #[derive(Debug, Default)]
 struct Opts {
     json: bool,
+    version: bool,
     write: bool,
     probe: bool,
     onboard: bool,
@@ -134,6 +137,7 @@ struct Opts {
 #[derive(Debug, PartialEq)]
 enum Action {
     Help,
+    Version,
     /// List the saved looks.
     Looks,
     /// Use the look with this name.
@@ -176,6 +180,7 @@ fn parse(argv: &[String]) -> Result<(Opts, Action)> {
         let mut val = |name: &str| it.next().cloned().ok_or_else(|| anyhow!("{name} needs a value"));
         match a.as_str() {
             "--json" => o.json = true,
+            "-V" | "--version" => o.version = true,
             "--write" => o.write = true,
             "--probe" => o.probe = true,
             "--onboard" => o.onboard = true,
@@ -203,6 +208,9 @@ fn parse(argv: &[String]) -> Result<(Opts, Action)> {
             _ => pos.push(a.clone()),
         }
     }
+    if o.version {
+        return Ok((o, Action::Version));
+    }
     let layer = match &o.layer {
         Some(l) => Layer::parse(l).ok_or_else(|| anyhow!("unknown layer `{l}` (normal or fn)"))?,
         None => Layer::Normal,
@@ -214,6 +222,7 @@ fn parse(argv: &[String]) -> Result<(Opts, Action)> {
     let call = |d: String, c: Command| Action::Call(Some(d), c);
     let action = match p.as_slice() {
         [] => Action::Help,
+        ["version"] => Action::Version,
         ["status"] => Action::Call(None, Command::Status),
         ["devices"] => Action::Call(None, Command::Devices),
         ["looks"] | ["look"] => Action::Looks,
@@ -526,6 +535,7 @@ fn run(argv: &[String]) -> Result<()> {
     let (o, action) = parse(argv)?;
     match action {
         Action::Help => print!("{HELP}"),
+        Action::Version => print_version(&o)?,
         Action::Looks => list_looks(&o)?,
         Action::Look(name) => use_look(&o, &name)?,
         Action::Call(device, cmd) => {
@@ -881,7 +891,11 @@ fn show(cmd: &Command, v: Value) -> Result<()> {
     match cmd {
         Command::Status => {
             let s: Status = serde_json::from_value(v)?;
-            println!("uncoild {} (pid {}), display {}, level {:.2}", s.version, s.pid, s.display, s.level);
+            let daemon_ver = build_info::version_with_build(&s.version, s.build.as_deref());
+            println!("uncoild {} (pid {}), display {}, level {:.2}", daemon_ver, s.pid, s.display, s.level);
+            if let Some(note) = status_drift_note(&s, build_info::VERSION, build_info::build_option().as_deref()) {
+                println!("{note}");
+            }
             for u in &s.unknown_devices {
                 println!("  a Razer device uncoil doesn't know yet (product ID 0x{:04X})", u.product_id);
             }
@@ -1166,6 +1180,35 @@ fn show(cmd: &Command, v: Value) -> Result<()> {
     Ok(())
 }
 
+fn print_version(o: &Opts) -> Result<()> {
+    if o.json {
+        let out = serde_json::json!({
+            "name": "uncoil",
+            "version": build_info::VERSION,
+            "build": build_info::build_option(),
+            "commit": (!build_info::COMMIT.is_empty()).then_some(build_info::COMMIT),
+            "build_date": (!build_info::BUILD_DATE.is_empty()).then_some(build_info::BUILD_DATE),
+        });
+        println!("{}", serde_json::to_string_pretty(&out)?);
+    } else {
+        println!("uncoil {}", build_info::full_version());
+    }
+    Ok(())
+}
+
+fn status_drift_note(s: &Status, cli_ver: &str, cli_build: Option<&str>) -> Option<String> {
+    if s.pid == 0 || build_info::matches(&s.version, s.build.as_deref(), cli_ver, cli_build) {
+        return None;
+    }
+    let has_engine_build = s.build.as_deref().is_some_and(|b| !b.trim().is_empty());
+    let mut engine = build_info::version_with_build(&s.version, s.build.as_deref());
+    if !has_engine_build {
+        engine.push_str(" (no build info)");
+    }
+    let cli = build_info::version_with_build(cli_ver, cli_build);
+    Some(format!("  note: CLI is {cli}; engine is {engine}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1173,6 +1216,55 @@ mod tests {
     fn p(s: &str) -> Result<(Opts, Action)> {
         let argv: Vec<String> = s.split_whitespace().map(String::from).collect();
         parse(&argv)
+    }
+
+    #[test]
+    fn version_flags_and_drift_note() {
+        assert_eq!(p("version").unwrap().1, Action::Version);
+        assert_eq!(p("--version").unwrap().1, Action::Version);
+        assert_eq!(p("-V").unwrap().1, Action::Version);
+        let (o, a) = p("--json --version").unwrap();
+        assert!(o.json);
+        assert_eq!(a, Action::Version);
+        let (o, a) = p("--version --json").unwrap();
+        assert!(o.json);
+        assert_eq!(a, Action::Version);
+
+        let same = Status {
+            pid: 10,
+            version: "0.1.0".into(),
+            build: Some("abc1234, 2026-12-31".into()),
+            ..Default::default()
+        };
+        assert_eq!(status_drift_note(&same, "0.1.0", Some("abc1234, 2026-12-31")), None);
+
+        let same_commit_diff_date = Status {
+            pid: 10,
+            version: "0.1.0".into(),
+            build: Some("abc1234, 2026-12-30".into()),
+            ..Default::default()
+        };
+        assert_eq!(status_drift_note(&same_commit_diff_date, "0.1.0", Some("abc1234, 2026-12-31")), None);
+
+        let starting = Status { pid: 0, version: "".into(), build: None, ..Default::default() };
+        assert_eq!(status_drift_note(&starting, "0.1.0", Some("abc1234, 2026-12-31")), None);
+
+        let diff = Status {
+            pid: 10,
+            version: "0.1.0".into(),
+            build: Some("def5678, 2026-12-30".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            status_drift_note(&diff, "0.1.0", Some("abc1234, 2026-12-31")),
+            Some("  note: CLI is 0.1.0 (abc1234, 2026-12-31); engine is 0.1.0 (def5678, 2026-12-30)".into())
+        );
+
+        let old = Status { pid: 10, version: "0.1.0".into(), build: None, ..Default::default() };
+        assert_eq!(
+            status_drift_note(&old, "0.1.0", Some("abc1234, 2026-12-31")),
+            Some("  note: CLI is 0.1.0 (abc1234, 2026-12-31); engine is 0.1.0 (no build info)".into())
+        );
     }
 
     #[test]
