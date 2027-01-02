@@ -14,27 +14,47 @@ use uncoil_gpui::daemon::DaemonClient;
 
 struct FakeDaemonGuard {
     child: Child,
-    dir: PathBuf,
+    dir: Option<PathBuf>,
 }
 
 impl Drop for FakeDaemonGuard {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
-        let _ = std::fs::remove_dir_all(&self.dir);
+        if let Some(dir) = &self.dir {
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 }
 
 fn uncoild_binary() -> PathBuf {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    manifest_dir.join("../../target/debug/uncoild")
+    let name = if cfg!(windows) { "uncoild.exe" } else { "uncoild" };
+    manifest_dir.join("../../target/debug").join(name)
 }
 
-#[cfg(unix)]
+fn make_test_pipe() -> (String, Option<PathBuf>) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        // Keep socket path well under macOS sockaddr_un.sun_path limit (95 bytes).
+        let dir = PathBuf::from(format!("/tmp/ug-e2e-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp socket dir");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).expect("chmod 0700");
+        let sock = dir.join("u.sock");
+        let sock_str = sock.to_string_lossy().into_owned();
+        assert!(sock_str.len() < 95, "socket path too long: {}", sock_str.len());
+        (sock_str, Some(dir))
+    }
+    #[cfg(windows)]
+    {
+        (format!(r"\\.\pipe\uncoil-gpui-e2e-{}", std::process::id()), None)
+    }
+}
+
 #[test]
 fn fake_daemon_round_trips_safety_gates_and_verified_writes() {
-    use std::os::unix::fs::PermissionsExt;
-
     let bin = uncoild_binary();
     assert!(
         bin.is_file(),
@@ -42,14 +62,7 @@ fn fake_daemon_round_trips_safety_gates_and_verified_writes() {
         bin.display()
     );
 
-    // Keep socket path well under macOS sockaddr_un.sun_path limit (95 bytes).
-    let dir = PathBuf::from(format!("/tmp/ug-e2e-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("create temp socket dir");
-    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).expect("chmod 0700");
-    let sock = dir.join("u.sock");
-    let sock_str = sock.to_string_lossy().into_owned();
-    assert!(sock_str.len() < 95, "socket path too long: {}", sock_str.len());
+    let (sock_str, dir) = make_test_pipe();
 
     let child = ProcCommand::new(&bin)
         .arg("--fake")
@@ -58,7 +71,7 @@ fn fake_daemon_round_trips_safety_gates_and_verified_writes() {
         .stderr(Stdio::piped())
         .spawn()
         .expect("spawn uncoild --fake");
-    let _guard = FakeDaemonGuard { child, dir: dir.clone() };
+    let _guard = FakeDaemonGuard { child, dir };
 
     let client = DaemonClient::with_pipe(&sock_str);
     let deadline = Instant::now() + Duration::from_secs(10);

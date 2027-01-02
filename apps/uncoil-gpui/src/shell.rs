@@ -1397,6 +1397,7 @@ impl AppShell {
             LooksAction::Export(name) => {
                 let Some(look) = self.store.config.looks.iter().find(|l| l.name == name).cloned() else { return };
                 let dir = std::env::var_os("HOME")
+                    .or_else(|| std::env::var_os("USERPROFILE"))
                     .map(|h| std::path::PathBuf::from(h).join("Downloads"))
                     .filter(|p| p.is_dir())
                     .unwrap_or_else(std::env::temp_dir);

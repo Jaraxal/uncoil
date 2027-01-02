@@ -5,9 +5,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use gpui::{
-    App, Bounds, Global, Menu, MenuItem, QuitMode, SystemMenuType, SystemNotification, WindowBounds, WindowHandle,
-    WindowOptions, prelude::*, px, size,
+    App, Bounds, Global, QuitMode, SystemNotification, WindowBounds, WindowHandle, WindowOptions, prelude::*, px, size,
 };
+#[cfg(target_os = "macos")]
+use gpui::{Menu, MenuItem, SystemMenuType};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -34,6 +35,7 @@ struct RuntimeState {
 
 impl Global for RuntimeState {}
 
+#[cfg(target_os = "macos")]
 fn install_app_menus(cx: &mut App) {
     cx.set_menus([
         Menu::new("uncoil").items([
@@ -46,6 +48,9 @@ fn install_app_menus(cx: &mut App) {
         Menu::new("Window").items([]),
     ]);
 }
+
+#[cfg(not(target_os = "macos"))]
+fn install_app_menus(_cx: &mut App) {}
 
 fn sync_tray_menu(cx: &mut App, force: bool) {
     let (config, running, batteries, tray_state) = {

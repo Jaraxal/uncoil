@@ -22,6 +22,7 @@ fn rust_str(s: &str) -> String {
 }
 
 fn main() {
+    println!("cargo:rerun-if-changed=build.rs");
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     let art_dir = manifest_dir.join("../uncoil/src/lib/art");
     let kb_dir = art_dir.join("keyboards");
@@ -61,4 +62,17 @@ fn main() {
 
     let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
     fs::write(out_dir.join("art_assets.rs"), out).expect("write art_assets.rs");
+
+    #[cfg(windows)]
+    {
+        if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+            let rc_file = manifest_dir.join("resources").join("windows").join("uncoil.rc");
+            let icon_dir = manifest_dir.join("..").join("uncoil").join("src-tauri").join("icons");
+            println!("cargo:rerun-if-changed={}", rc_file.display());
+            println!("cargo:rerun-if-changed={}", icon_dir.join("icon.ico").display());
+            embed_resource::compile(&rc_file, embed_resource::ParamsIncludeDirs([icon_dir.as_os_str()]))
+                .manifest_required()
+                .unwrap();
+        }
+    }
 }

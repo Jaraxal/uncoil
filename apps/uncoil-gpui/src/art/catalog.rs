@@ -623,7 +623,7 @@ pub fn gpui_key_to_hid_usage(key: &str) -> Option<String> {
         "down" => "DOWN",
         "up" => "UP",
         "numlock" => "NUM_LOCK",
-        "contextmenu" => "APPLICATION",
+        "contextmenu" | "menu" => "APPLICATION",
         "audiovolumemute" | "volumemute" => "MUTE",
         "audiovolumeup" | "volumeup" => "VOLUME_UP",
         "audiovolumedown" | "volumedown" => "VOLUME_DOWN",
@@ -1312,6 +1312,7 @@ mod tests {
         let ks = gpui::Keystroke::parse("ctrl-shift-c").unwrap();
         assert_eq!(capture_gpui_keystroke(&ks), Some((vec!["lctrl".into(), "lshift".into()], "C".into())));
         assert_eq!(gpui_key_to_hid_usage("printscreen").as_deref(), Some("PRINT_SCREEN"));
+        assert_eq!(gpui_key_to_hid_usage("menu").as_deref(), Some("APPLICATION"));
 
         let ms = format_macro_spec(4, 250, 1);
         assert_eq!(ms, "hold-macro 250");

@@ -200,7 +200,7 @@ pub fn build_menu(sig: &TraySignature) -> tray_icon::menu::Result<Menu> {
     let engine_label = if sig.engine_running { "Engine: Running" } else { "Engine: Not running" };
     menu.append(&MenuItem::with_id("info:engine", engine_label, false, None))?;
     for (id, label) in &sig.batteries {
-        menu.append(&MenuItem::with_id(format!("info:battery:{id}"), label, false, None))?;
+        menu.append(&MenuItem::with_id(format!("info:battery:{id}"), label.replace('&', "&&"), false, None))?;
     }
 
     menu.append(&PredefinedMenuItem::separator())?;
@@ -231,14 +231,15 @@ fn arc_distance(px: f32, py: f32, arc: &Arc270) -> f32 {
     }
 }
 
+const SPIRAL_ARCS: [Arc270; 4] = [
+    Arc270 { cx: 12.0, cy: 10.0, r: 2.0, ex_x: 1.0, ex_y: 1.0, p1: (12.0, 12.0), p2: (14.0, 10.0) },
+    Arc270 { cx: 10.0, cy: 10.0, r: 4.0, ex_x: 1.0, ex_y: -1.0, p1: (14.0, 10.0), p2: (10.0, 6.0) },
+    Arc270 { cx: 10.0, cy: 12.0, r: 6.0, ex_x: -1.0, ex_y: -1.0, p1: (10.0, 6.0), p2: (4.0, 12.0) },
+    Arc270 { cx: 12.0, cy: 12.0, r: 8.0, ex_x: -1.0, ex_y: 1.0, p1: (4.0, 12.0), p2: (12.0, 20.0) },
+];
+
 /// Procedural 32×32 monochrome black+alpha spiral template icon matching uncoil's brand mark.
 pub fn macos_template_icon_rgba() -> (Vec<u8>, u32, u32) {
-    const ARCS: [Arc270; 4] = [
-        Arc270 { cx: 12.0, cy: 10.0, r: 2.0, ex_x: 1.0, ex_y: 1.0, p1: (12.0, 12.0), p2: (14.0, 10.0) },
-        Arc270 { cx: 10.0, cy: 10.0, r: 4.0, ex_x: 1.0, ex_y: -1.0, p1: (14.0, 10.0), p2: (10.0, 6.0) },
-        Arc270 { cx: 10.0, cy: 12.0, r: 6.0, ex_x: -1.0, ex_y: -1.0, p1: (10.0, 6.0), p2: (4.0, 12.0) },
-        Arc270 { cx: 12.0, cy: 12.0, r: 8.0, ex_x: -1.0, ex_y: 1.0, p1: (4.0, 12.0), p2: (12.0, 20.0) },
-    ];
     let size = TEMPLATE_ICON_SIZE as usize;
     let mut rgba = Vec::with_capacity(size * size * 4);
     let view_min = 2.0_f32;
@@ -250,9 +251,50 @@ pub fn macos_template_icon_rgba() -> (Vec<u8>, u32, u32) {
         let py = view_min + (y as f32 + 0.5) * step;
         for x in 0..size {
             let px = view_min + (x as f32 + 0.5) * step;
-            let dist = ARCS.iter().map(|arc| arc_distance(px, py, arc)).fold(f32::INFINITY, f32::min);
+            let dist = SPIRAL_ARCS.iter().map(|arc| arc_distance(px, py, arc)).fold(f32::INFINITY, f32::min);
             let alpha = (((half_w + 0.5 * step) - dist) / step).clamp(0.0, 1.0);
             rgba.extend_from_slice(&[0, 0, 0, (alpha * 255.0).round() as u8]);
+        }
+    }
+    (rgba, TEMPLATE_ICON_SIZE, TEMPLATE_ICON_SIZE)
+}
+
+/// Procedural 32×32 charcoal-and-gold tray icon for Windows/non-macOS matching `128x128.png`.
+pub fn windows_tray_icon_rgba() -> (Vec<u8>, u32, u32) {
+    let size = TEMPLATE_ICON_SIZE as usize;
+    let mut rgba = Vec::with_capacity(size * size * 4);
+    let center = TEMPLATE_ICON_SIZE as f32 * 0.5;
+    let half_box = 15.0_f32;
+    let radius = 7.0_f32;
+    let view_min = 0.0_f32;
+    let view_span = 24.0_f32;
+    let step = view_span / TEMPLATE_ICON_SIZE as f32;
+    let half_w = 0.90_f32;
+
+    for y in 0..size {
+        let sy = y as f32 + 0.5;
+        let py = view_min + sy * step;
+        let qy = (sy - center).abs() - (half_box - radius);
+        for x in 0..size {
+            let sx = x as f32 + 0.5;
+            let px = view_min + sx * step;
+            let qx = (sx - center).abs() - (half_box - radius);
+            let box_dist = qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - radius;
+            let bg_a = (0.5 - box_dist).clamp(0.0, 1.0);
+            let spiral_dist = SPIRAL_ARCS.iter().map(|arc| arc_distance(px, py, arc)).fold(f32::INFINITY, f32::min);
+            let fg_a = (((half_w + 0.5 * step) - spiral_dist) / step).clamp(0.0, 1.0) * bg_a;
+            let out_a = fg_a + bg_a * (1.0 - fg_a);
+            if out_a <= 0.0 {
+                rgba.extend_from_slice(&[0, 0, 0, 0]);
+            } else {
+                let blend = |fg: f32, bg: f32| ((fg * fg_a + bg * bg_a * (1.0 - fg_a)) / out_a).round() as u8;
+                rgba.extend_from_slice(&[
+                    blend(216.0, 25.0),
+                    blend(177.0, 26.0),
+                    blend(104.0, 29.0),
+                    (out_a * 255.0).round() as u8,
+                ]);
+            }
         }
     }
     (rgba, TEMPLATE_ICON_SIZE, TEMPLATE_ICON_SIZE)
@@ -292,7 +334,7 @@ pub fn create_tray(sig: &TraySignature) -> anyhow::Result<TrayHandle> {
         _ => {}
     }));
 
-    let (rgba, w, h) = macos_template_icon_rgba();
+    let (rgba, w, h) = if cfg!(target_os = "macos") { macos_template_icon_rgba() } else { windows_tray_icon_rgba() };
     let icon = Icon::from_rgba(rgba, w, h)?;
     let menu = build_menu(sig)?;
     let mut builder = TrayIconBuilder::new()
@@ -394,6 +436,27 @@ mod tests {
         assert_eq!(alpha_at(0, size - 1), 0);
         assert_eq!(alpha_at(size - 1, size - 1), 0);
         assert!((0..px.len()).step_by(4).any(|i| px[i + 3] == 255));
+    }
+
+    #[test]
+    fn windows_tray_icon_has_badge_and_gold_spiral() {
+        let (px, w, h) = windows_tray_icon_rgba();
+        assert_eq!((w, h), (TEMPLATE_ICON_SIZE, TEMPLATE_ICON_SIZE));
+        let size = TEMPLATE_ICON_SIZE as usize;
+        assert_eq!(px.len(), size * size * 4);
+        let alpha_at = |x: usize, y: usize| px[(y * size + x) * 4 + 3];
+        assert_eq!(alpha_at(0, 0), 0);
+        assert_eq!(alpha_at(size - 1, 0), 0);
+        assert_eq!(alpha_at(0, size - 1), 0);
+        assert_eq!(alpha_at(size - 1, size - 1), 0);
+        assert!(
+            px.as_chunks::<4>().0.iter().any(|p| p[3] == 255 && p[0] <= 30 && p[1] <= 30 && p[2] <= 35),
+            "expected opaque dark charcoal badge pixels"
+        );
+        assert!(
+            px.as_chunks::<4>().0.iter().any(|p| p[3] == 255 && p[0] >= 180 && p[1] >= 150 && p[2] <= 120),
+            "expected opaque warm gold spiral pixels"
+        );
     }
 
     #[test]

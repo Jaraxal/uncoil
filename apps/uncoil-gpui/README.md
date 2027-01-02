@@ -61,6 +61,36 @@ UNCOIL_PIPE="$SOCK" ./apps/uncoil-gpui/target/release/uncoil-gpui --allow-multip
 
 Stop both processes and remove `$SDIR` when finished.
 
+## Windows 11 Build & Run
+
+Prerequisites:
+
+- Rust toolchain (MSVC target `x86_64-pc-windows-msvc`).
+- Visual Studio C++ Build Tools (or Visual Studio) with the **Windows 10/11 SDK**, which provides `fxc.exe` (for `gpui_renderer_d3d11`'s HLSL shaders) and `rc.exe` (for embedding `apps/uncoil/src-tauri/icons/icon.ico` as Win32 icon resource ID `1`).
+
+PowerShell commands (from the repo root):
+
+```powershell
+# Format & lint
+cargo fmt --manifest-path apps/uncoil-gpui/Cargo.toml --check
+cargo clippy --manifest-path apps/uncoil-gpui/Cargo.toml --all-targets -- -D warnings
+
+# Build fake daemon and run all tests (including DirectWrite font_system and named-pipe fake_daemon_e2e)
+cargo build -p uncoild --features fake
+cargo test --manifest-path apps/uncoil-gpui/Cargo.toml
+
+# Release builds (matching commit SHA embedded in all binaries)
+cargo build --release --manifest-path apps/uncoil-gpui/Cargo.toml
+cargo build --release -p uncoild -p uncoil-cli
+
+# Test against uncoild --fake (no hardware touched)
+$env:UNCOIL_PIPE = "\\.\pipe\uncoil-fake"
+Start-Process .\target\debug\uncoild.exe -ArgumentList "--fake"
+.\apps\uncoil-gpui\target\release\uncoil-gpui.exe --allow-multiple
+```
+
+Pass `--tray` to start minimized to the Windows notification area.
+
 ## Single-Machine Measurements (macOS arm64)
 
 Measured once on this developer machine against `uncoild --fake` (not cross-platform or benchmarked against WebView yet):
