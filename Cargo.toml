@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = ["crates/uncoil-core", "crates/uncoil-hid", "crates/uncoil-openrgb", "apps/uncoild", "apps/uncoil-cli", "apps/uncoil/src-tauri"]
+exclude = ["apps/uncoil-gpui"]
 
 [workspace.package]
 version = "0.1.0"

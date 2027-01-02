@@ -1677,6 +1677,17 @@ mod tests {
                 }
                 self.dev.query(r)
             }
+
+            fn query_once(&mut self, r: &Report) -> Result<proto::Reply, QueryOnceError> {
+                if (r.class, r.id) == (0x0F, 0x02) {
+                    let led = r.args.get(1).copied().unwrap_or(0);
+                    self.hw_leds.push(led);
+                    if led == self.fail_led {
+                        return Err(QueryOnceError::AfterSend(anyhow::anyhow!("simulated failure on led 0x{led:02X}")));
+                    }
+                }
+                self.dev.query_once(r)
+            }
         }
         let mut t = FailLed { dev: FakeDevice::for_def(&naga), fail_led: 0x04, hw_leds: Vec::new() };
         let err = run(&mut t, &naga, 0x1F, &save, &j, &mut Checks::new(&naga)).unwrap_err();
