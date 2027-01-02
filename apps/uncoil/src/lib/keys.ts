@@ -22,13 +22,192 @@ export const KEY_GROUPS: { label: string; keys: string[] }[] = [
 	{ label: 'International', keys: ['INTL_RO', 'KATAKANA_HIRAGANA', 'YEN', 'HENKAN', 'MUHENKAN', 'HANGEUL', 'HANJA'] }
 ];
 
-/** Modifier bits as the spec names them (`+lctrl`). The editor offers the left-hand four. */
-export const MODIFIERS = [
-	{ spec: 'lctrl', label: 'Ctrl' },
-	{ spec: 'lshift', label: 'Shift' },
-	{ spec: 'lalt', label: 'Alt' },
-	{ spec: 'lwin', label: 'Win' }
-] as const;
+const isMac = typeof navigator !== 'undefined' && /Mac/i.test(navigator.userAgent);
+
+/** Modifier bits as the spec names them (`+lctrl`), in canonical bit order matching `keymap.rs`. */
+export interface ModifierInfo {
+	spec: string;
+	side: 'left' | 'right';
+	/** Compact button label for the modifier toggle grid. */
+	label: string;
+	/** Full descriptive option label (includes macOS Cmd/Option alongside HID name on macOS). */
+	fullLabel: string;
+	/** Search aliases for the picker. */
+	aliases: string[];
+}
+
+export const MODIFIERS: readonly ModifierInfo[] = [
+	{ spec: 'lctrl', side: 'left', label: 'L Ctrl', fullLabel: 'Left Control', aliases: ['ctrl', 'control', 'lctrl', 'left ctrl'] },
+	{ spec: 'lshift', side: 'left', label: 'L Shift', fullLabel: 'Left Shift', aliases: ['shift', 'lshift', 'left shift'] },
+	{
+		spec: 'lalt',
+		side: 'left',
+		label: isMac ? 'L Opt' : 'L Alt',
+		fullLabel: isMac ? 'Left Alt (⌥ Option)' : 'Left Alt',
+		aliases: ['alt', 'opt', 'option', 'lalt', 'left alt', 'left opt', 'left option']
+	},
+	{
+		spec: 'lwin',
+		side: 'left',
+		label: isMac ? 'L Cmd' : 'L Win',
+		fullLabel: isMac ? 'Left Windows (⌘ Command)' : 'Left Windows',
+		aliases: ['win', 'windows', 'cmd', 'command', 'meta', 'super', 'lwin', 'left win', 'left cmd', 'left command']
+	},
+	{ spec: 'rctrl', side: 'right', label: 'R Ctrl', fullLabel: 'Right Control', aliases: ['ctrl', 'control', 'rctrl', 'right ctrl'] },
+	{ spec: 'rshift', side: 'right', label: 'R Shift', fullLabel: 'Right Shift', aliases: ['shift', 'rshift', 'right shift'] },
+	{
+		spec: 'ralt',
+		side: 'right',
+		label: isMac ? 'R Opt' : 'R Alt',
+		fullLabel: isMac ? 'Right Alt (⌥ Option)' : 'Right Alt',
+		aliases: ['alt', 'altgr', 'opt', 'option', 'ralt', 'right alt', 'right opt', 'right option']
+	},
+	{
+		spec: 'rwin',
+		side: 'right',
+		label: isMac ? 'R Cmd' : 'R Win',
+		fullLabel: isMac ? 'Right Windows (⌘ Command)' : 'Right Windows',
+		aliases: ['win', 'windows', 'cmd', 'command', 'meta', 'super', 'rwin', 'right win', 'right cmd', 'right command']
+	}
+];
+
+const MOD_BY_SPEC = new Map(MODIFIERS.map((m) => [m.spec, m]));
+const MOD_ORDER = new Map(MODIFIERS.map((m, i) => [m.spec, i]));
+/** Sort and deduplicate modifier specs in canonical bit order. */
+export const orderModifiers = (mods: Iterable<string>): string[] =>
+	[...new Set(mods)].sort((a, b) => (MOD_ORDER.get(a) ?? 99) - (MOD_ORDER.get(b) ?? 99));
+
+const CODE_TO_MOD: Record<string, string> = {
+	ControlLeft: 'lctrl',
+	ShiftLeft: 'lshift',
+	AltLeft: 'lalt',
+	MetaLeft: 'lwin',
+	ControlRight: 'rctrl',
+	ShiftRight: 'rshift',
+	AltRight: 'ralt',
+	MetaRight: 'rwin'
+};
+
+export const CODE_TO_USAGE: Record<string, string> = {
+	Enter: 'ENTER',
+	Escape: 'ESCAPE',
+	Backspace: 'BACKSPACE',
+	Tab: 'TAB',
+	Space: 'SPACE',
+	Minus: 'MINUS',
+	Equal: 'EQUAL',
+	BracketLeft: 'LEFT_BRACKET',
+	BracketRight: 'RIGHT_BRACKET',
+	Backslash: 'BACKSLASH',
+	Semicolon: 'SEMICOLON',
+	Quote: 'APOSTROPHE',
+	Backquote: 'GRAVE',
+	Comma: 'COMMA',
+	Period: 'PERIOD',
+	Slash: 'SLASH',
+	CapsLock: 'CAPS_LOCK',
+	PrintScreen: 'PRINT_SCREEN',
+	ScrollLock: 'SCROLL_LOCK',
+	Pause: 'PAUSE',
+	Insert: 'INSERT',
+	Home: 'HOME',
+	PageUp: 'PAGE_UP',
+	Delete: 'DELETE',
+	End: 'END',
+	PageDown: 'PAGE_DOWN',
+	ArrowRight: 'RIGHT',
+	ArrowLeft: 'LEFT',
+	ArrowDown: 'DOWN',
+	ArrowUp: 'UP',
+	NumLock: 'NUM_LOCK',
+	NumpadDivide: 'KP_SLASH',
+	NumpadMultiply: 'KP_ASTERISK',
+	NumpadSubtract: 'KP_MINUS',
+	NumpadAdd: 'KP_PLUS',
+	NumpadEnter: 'KP_ENTER',
+	NumpadDecimal: 'KP_PERIOD',
+	NumpadEqual: 'KP_EQUAL',
+	IntlBackslash: 'NON_US_BACKSLASH',
+	ContextMenu: 'APPLICATION',
+	Power: 'POWER',
+	AudioVolumeMute: 'MUTE',
+	VolumeMute: 'MUTE',
+	AudioVolumeUp: 'VOLUME_UP',
+	VolumeUp: 'VOLUME_UP',
+	AudioVolumeDown: 'VOLUME_DOWN',
+	VolumeDown: 'VOLUME_DOWN',
+	IntlRo: 'INTL_RO',
+	KanaMode: 'KATAKANA_HIRAGANA',
+	IntlYen: 'YEN',
+	Convert: 'HENKAN',
+	NonConvert: 'MUHENKAN',
+	Lang1: 'HANGEUL',
+	Lang2: 'HANJA'
+};
+
+/** Map a DOM `KeyboardEvent.code` for a modifier key to its spec token, or null. */
+export const modifierFromCode = (code: string): string | null => CODE_TO_MOD[code] ?? null;
+
+/** True when a DOM KeyboardEvent represents Print Screen (which Windows browsers often emit on keyup only). */
+export const isPrintScreenEvent = (e: { code?: string; key?: string }): boolean =>
+	e.code === 'PrintScreen' || e.key === 'PrintScreen';
+
+/** Combine tracked left/right held modifiers with the event's modifier flags in canonical bit order. */
+export function resolveCapturedModifiers(
+	heldMods: readonly string[],
+	e: { ctrlKey: boolean; shiftKey: boolean; altKey: boolean; metaKey: boolean }
+): string[] {
+	const activeMods = new Set<string>();
+	for (const m of heldMods) {
+		if ((m === 'lctrl' || m === 'rctrl') && e.ctrlKey) activeMods.add(m);
+		if ((m === 'lshift' || m === 'rshift') && e.shiftKey) activeMods.add(m);
+		if ((m === 'lalt' || m === 'ralt') && e.altKey) activeMods.add(m);
+		if ((m === 'lwin' || m === 'rwin') && e.metaKey) activeMods.add(m);
+	}
+	if (e.ctrlKey && !activeMods.has('lctrl') && !activeMods.has('rctrl')) activeMods.add('lctrl');
+	if (e.shiftKey && !activeMods.has('lshift') && !activeMods.has('rshift')) activeMods.add('lshift');
+	if (e.altKey && !activeMods.has('lalt') && !activeMods.has('ralt')) activeMods.add('lalt');
+	if (e.metaKey && !activeMods.has('lwin') && !activeMods.has('rwin')) activeMods.add('lwin');
+	return orderModifiers(activeMods);
+}
+
+/** Map a DOM `KeyboardEvent.code` for a non-modifier key to a canonical HID usage name, or null. */
+export function usageFromCode(code: string): string | null {
+	const keyMatch = /^Key([A-Z])$/.exec(code);
+	if (keyMatch) return keyMatch[1];
+	const digitMatch = /^Digit([0-9])$/.exec(code);
+	if (digitMatch) return digitMatch[1];
+	const fnMatch = /^F([1-9]|1[0-9]|2[0-4])$/.exec(code);
+	if (fnMatch) return `F${fnMatch[1]}`;
+	const kpMatch = /^Numpad([0-9])$/.exec(code);
+	if (kpMatch) return `KP_${kpMatch[1]}`;
+	return CODE_TO_USAGE[code] ?? null;
+}
+
+/** Common search aliases keyed by HID usage name. */
+export const KEY_ALIASES: Record<string, string[]> = {
+	PRINT_SCREEN: ['prtsc', 'printscr', 'printscreen', 'screenshot'],
+	ESCAPE: ['esc'],
+	PAGE_UP: ['pgup', 'pageup'],
+	PAGE_DOWN: ['pgdn', 'pagedown'],
+	DELETE: ['del'],
+	INSERT: ['ins'],
+	BACKSPACE: ['bksp'],
+	CAPS_LOCK: ['caps'],
+	SCROLL_LOCK: ['scrlk'],
+	APPLICATION: ['menu', 'context'],
+	MUTE: ['vol', 'volume', 'audio'],
+	VOLUME_UP: ['vol', 'vol+', 'volume', 'audio'],
+	VOLUME_DOWN: ['vol', 'vol-', 'volume', 'audio']
+};
+
+/** Search aliases for an option spec string (supports `key <USAGE>` and standalone `key +<mod>`). */
+export function searchAliasesFor(spec: string): string[] {
+	const [head, rest] = spec.trim().split(/\s+/);
+	if (head !== 'key' || !rest) return [];
+	if (rest.startsWith('+')) return MOD_BY_SPEC.get(rest.slice(1).toLowerCase())?.aliases ?? [];
+	return KEY_ALIASES[rest.toUpperCase()] ?? [];
+}
 
 export const MOUSE_BUTTONS: { value: number; label: string }[] = [
 	{ value: 1, label: 'Left click' },
@@ -159,8 +338,12 @@ export function parseSpec(spec: string): Mapping {
 
 export function toSpec(m: Mapping): string {
 	switch (m.type) {
-		case 'key':
-			return ['key', m.key, ...m.mods.map((x) => `+${x}`)].join(' ');
+		case 'key': {
+			const orderedMods = orderModifiers(m.mods);
+			const modTokens = orderedMods.map((x) => `+${x}`);
+			if (m.key === 'NONE' && modTokens.length > 0) return ['key', ...modTokens].join(' ');
+			return ['key', m.key, ...modTokens].join(' ');
+		}
 		case 'button':
 			return `button ${m.button}`;
 		case 'off':
@@ -179,7 +362,11 @@ export function describeFunction(spec: string, device?: string | null): string {
 	if (m.type === 'button') return `mouse button ${m.button}`;
 	if (m.type === 'key') {
 		if (m.key === 'NONE' && !m.mods.length) return 'empty key code (does nothing)';
-		const mods = m.mods.map((x) => x[0].toUpperCase() + title(x.slice(1)));
+		const orderedMods = orderModifiers(m.mods);
+		if (m.key === 'NONE' && orderedMods.length === 1) {
+			return MOD_BY_SPEC.get(orderedMods[0])?.fullLabel ?? orderedMods[0][0].toUpperCase() + title(orderedMods[0].slice(1));
+		}
+		const mods = orderedMods.map((x) => MOD_BY_SPEC.get(x)?.label ?? x[0].toUpperCase() + title(x.slice(1)));
 		return [...mods, ...(m.key === 'NONE' ? [] : [title(m.key)])].join('+');
 	}
 	if (m.type === 'macro') {
@@ -200,9 +387,14 @@ export function shortLabel(spec: string, device?: string | null): string {
 	if (m.type === 'off') return 'Off';
 	if (m.type === 'button') return MOUSE_BUTTONS.find((b) => b.value === m.button)?.label.split(' ')[0] ?? `M${m.button}`;
 	if (m.type === 'key') {
-		if (m.key === 'NONE') return m.mods.length ? m.mods.map((x) => x[1].toUpperCase()).join('') : '—';
+		const orderedMods = orderModifiers(m.mods);
+		if (m.key === 'NONE') {
+			if (!orderedMods.length) return '—';
+			if (orderedMods.length === 1) return MOD_BY_SPEC.get(orderedMods[0])?.label ?? orderedMods[0].toUpperCase();
+			return orderedMods.map((x) => (x.startsWith('r') ? 'R' : '') + x[1].toUpperCase()).join('+');
+		}
 		const base = SHORT[m.key] ?? (m.key.length <= 4 ? m.key : title(m.key).slice(0, 5));
-		return m.mods.length ? `${m.mods.map((x) => x[1].toUpperCase()).join('')}+${base}` : base;
+		return orderedMods.length ? `${orderedMods.map((x) => (x.startsWith('r') ? 'R' : '') + x[1].toUpperCase()).join('')}+${base}` : base;
 	}
 	if (m.type === 'macro') return `Mac ${m.id}`;
 	const [head, n] = spec.split(/\s+/);
@@ -281,7 +473,16 @@ export function actionName(spec: string, description: string, device?: string | 
 			return 'Does nothing';
 		default: {
 			const m = parseSpec(spec);
-			if (m.type === 'key' && m.key === 'NONE' && !m.mods.length) return 'Does nothing';
+			if (m.type === 'key') {
+				if (m.key === 'NONE' && !m.mods.length) return 'Does nothing';
+				const orderedMods = orderModifiers(m.mods);
+				if (m.key === 'NONE' && orderedMods.length === 1) {
+					return MOD_BY_SPEC.get(orderedMods[0])?.fullLabel ?? description.replace(/ \(.*\)$/, '');
+				}
+				if (orderedMods.length > 0) {
+					return [...orderedMods.map((x) => MOD_BY_SPEC.get(x)?.label ?? title(x)), ...(m.key === 'NONE' ? [] : [title(m.key)])].join(' + ');
+				}
+			}
 			return description.replace(/ \(.*\)$/, '');
 		}
 	}

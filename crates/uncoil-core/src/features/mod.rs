@@ -9,6 +9,7 @@
 //! [`Report`]: crate::proto::Report
 //! [`Reply`]: crate::proto::Reply
 
+pub mod actuation;
 pub mod dial;
 pub mod hw_effect;
 pub mod info;
@@ -46,12 +47,14 @@ pub enum Feature {
     Power,
     /// Scroll wheel: tactile / free spin, acceleration, Smart Reel (`[scroll]`).
     Scroll,
+    /// Per-key / all-keys analog optical actuation point (`[actuation]`).
+    Actuation,
     /// Macros stored in the device.
     Macros,
 }
 
 impl Feature {
-    pub const ALL: [Feature; 11] = [
+    pub const ALL: [Feature; 12] = [
         Feature::Lighting,
         Feature::HwEffects,
         Feature::Keymap,
@@ -62,6 +65,7 @@ impl Feature {
         Feature::PollRate,
         Feature::Power,
         Feature::Scroll,
+        Feature::Actuation,
         Feature::Macros,
     ];
 
@@ -77,6 +81,7 @@ impl Feature {
             Feature::PollRate => "poll_rate",
             Feature::Power => "power",
             Feature::Scroll => "scroll",
+            Feature::Actuation => "actuation",
             Feature::Macros => "macros",
         }
     }
