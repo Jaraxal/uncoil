@@ -237,7 +237,7 @@ impl ConfigStore {
             self.save_error = Some(msg.clone());
             return Err(SaveError::Conflict(msg));
         }
-        self.config.validate_finite().map_err(|e| {
+        validate_config_finite(&self.config).map_err(|e| {
             let msg = format!("invalid config: {e}");
             self.save_error = Some(msg.clone());
             SaveError::Invalid(msg)
@@ -281,6 +281,71 @@ impl ConfigStore {
     pub fn keep_mine(&mut self) -> Result<(), SaveError> {
         self.save_now(true).map(|_| ())
     }
+}
+
+fn validate_effect_finite(effect: &Effect) -> Result<(), String> {
+    let finite = |v: f32, name: &str| if v.is_finite() { Ok(()) } else { Err(format!("{name} must be finite")) };
+    match effect {
+        Effect::Wave { angle_deg, period_s, wavelength, .. } => {
+            finite(*angle_deg, "angle_deg")?;
+            finite(*period_s, "period_s")?;
+            finite(*wavelength, "wavelength")
+        }
+        Effect::Spectrum { period_s } | Effect::Breathing { period_s, .. } => finite(*period_s, "period_s"),
+        Effect::Starlight { density, twinkle_s, .. } => {
+            finite(*density, "density")?;
+            finite(*twinkle_s, "twinkle_s")
+        }
+        Effect::Fire { speed, height } => {
+            finite(*speed, "speed")?;
+            finite(*height, "height")
+        }
+        Effect::Wheel { period_s, center, .. } => {
+            finite(*period_s, "period_s")?;
+            if let Some([x, y]) = center {
+                finite(*x, "center.x")?;
+                finite(*y, "center.y")?;
+            }
+            Ok(())
+        }
+        Effect::Reactive { fade_s, .. } => finite(*fade_s, "fade_s"),
+        Effect::Ripple { speed, width, fade_s, .. } => {
+            finite(*speed, "speed")?;
+            finite(*width, "width")?;
+            finite(*fade_s, "fade_s")
+        }
+        Effect::AudioMeter { sensitivity, .. } => finite(*sensitivity, "sensitivity"),
+        Effect::Studio { layers } => {
+            for l in layers {
+                finite(l.opacity, "layer.opacity")?;
+                validate_effect_finite(&l.effect)?;
+            }
+            Ok(())
+        }
+        Effect::Static { .. } | Effect::Off => Ok(()),
+    }
+}
+
+fn validate_config_finite(config: &Config) -> Result<(), String> {
+    if !config.brightness.is_finite() {
+        return Err("brightness must be finite".into());
+    }
+    if !config.saturation.is_finite() {
+        return Err("saturation must be finite".into());
+    }
+    for (id, p) in &config.desk {
+        if !p.x.is_finite() || !p.y.is_finite() {
+            return Err(format!("desk placement for {id} must be finite"));
+        }
+    }
+    validate_effect_finite(&config.effect)?;
+    for look in &config.looks {
+        if !look.brightness.is_finite() || !look.saturation.is_finite() {
+            return Err(format!("look {:?} has non-finite values", look.name));
+        }
+        validate_effect_finite(&look.effect)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

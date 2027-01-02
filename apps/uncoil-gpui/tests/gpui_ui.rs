@@ -301,6 +301,8 @@ fn studio_layers_undo_redo_brush_marquee_and_wheel_crosshair(cx: &mut TestAppCon
             shell.status = Some(Status {
                 pid: 1234,
                 version: "0.1.0".into(),
+                build: None,
+                look: None,
                 started_unix: 0,
                 updated_unix: 0,
                 display: "test".into(),
@@ -548,9 +550,7 @@ fn accesskit_tree_exposes_roles_and_labels_across_views(cx: &mut TestAppContext)
                 checks: Vec::new(),
                 unverified: Vec::new(),
                 actuation: None,
-                dpi_storage: None,
-                dpi_step: None,
-                scroll_modes: Vec::new(),
+                scroll_v2_mode: false,
             });
             ks.staged.insert(
                 "P".into(),
@@ -628,6 +628,8 @@ fn tab_shortcuts_match_visual_tab_order(cx: &mut TestAppContext) {
             s.status = Some(Status {
                 pid: 1234,
                 version: "0.1.0".into(),
+                build: None,
+                look: None,
                 started_unix: 0,
                 updated_unix: 0,
                 display: "test".into(),
@@ -767,6 +769,397 @@ fn studio_renders_multi_color_breathing_static_and_dual_gel_audio_meter(cx: &mut
                 _ => 0,
             };
             assert_eq!(len_undone, 4);
+            cx.notify();
+        });
+    });
+    vcx.run_until_parked();
+}
+
+#[gpui::test]
+fn build_version_drift_banner_and_engine_view(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (ent, vcx) = temp_shell(&dir, cx);
+    vcx.simulate_accessibility_activation();
+
+    let status_with_build = |build: Option<String>| Status {
+        pid: 1234,
+        version: uncoil_core::build_info::VERSION.into(),
+        build,
+        look: None,
+        started_unix: 0,
+        updated_unix: 0,
+        display: "test".into(),
+        level: 1.0,
+        devices: Vec::new(),
+        memory_bytes: 0,
+        cpu_percent: 0.0,
+        exe_bytes: 0,
+        conflicts: Vec::new(),
+        unknown_devices: Vec::new(),
+        openrgb: uncoil_core::ipc::OpenRgbStatus::default(),
+    };
+
+    // 1. Mismatched commit shows Alert banner and Engine view renders cleanly.
+    vcx.update(|_, cx| {
+        ent.update(cx, |s, cx| {
+            s.active_tab = ActiveTab::Settings;
+            s.active_page = RailPage::Engine;
+            s.status = Some(status_with_build(Some("0000000, 2026-01-01".into())));
+            s.dismissed_build_mismatch = false;
+            cx.notify();
+        });
+    });
+    vcx.run_until_parked();
+    vcx.update(|window, _| {
+        let json = window.debug_a11y_tree_json().expect("a11y tree with mismatch");
+        assert!(json.contains("App and engine build mismatch"), "expected build mismatch alert: {json}");
+    });
+
+    // 2. Matching build hides the alert banner.
+    vcx.update(|_, cx| {
+        ent.update(cx, |s, cx| {
+            s.status = Some(status_with_build(uncoil_core::build_info::build_option()));
+            cx.notify();
+        });
+    });
+    vcx.run_until_parked();
+    vcx.update(|window, _| {
+        let json = window.debug_a11y_tree_json().expect("a11y tree with match");
+        assert!(!json.contains("App and engine build mismatch"), "mismatch alert should clear: {json}");
+    });
+
+    // 3. Mismatched build again, dismissed -> hidden.
+    vcx.update(|_, cx| {
+        ent.update(cx, |s, cx| {
+            s.status = Some(status_with_build(Some("0000000, 2026-01-01".into())));
+            s.dismissed_build_mismatch = true;
+            cx.notify();
+        });
+    });
+    vcx.run_until_parked();
+    vcx.update(|window, _| {
+        let json = window.debug_a11y_tree_json().expect("a11y tree dismissed");
+        assert!(!json.contains("App and engine build mismatch"), "dismissed alert should stay hidden: {json}");
+    });
+}
+
+#[gpui::test]
+fn looks_view_save_apply_delete_and_undo(cx: &mut TestAppContext) {
+    use uncoil_core::color::Rgb;
+    use uncoil_gpui::views::looks::LooksAction;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (ent, vcx) = temp_shell(&dir, cx);
+    vcx.simulate_accessibility_activation();
+
+    vcx.update(|_, cx| {
+        ent.update(cx, |s, cx| {
+            s.active_tab = ActiveTab::Desk;
+            s.active_page = RailPage::Looks;
+            s.store.config.effect = Effect::Static { color: Rgb(10, 20, 30) };
+            s.store.config.brightness = 0.8;
+            s.handle_looks_action(LooksAction::SaveCurrent, cx);
+            assert_eq!(s.store.config.looks.len(), 1);
+            let saved_name = s.store.config.looks[0].name.clone();
+
+            // Change active lighting, then Apply saved look to restore it.
+            s.store.config.effect = Effect::Static { color: Rgb(200, 100, 50) };
+            s.store.config.brightness = 0.3;
+            s.handle_looks_action(LooksAction::Apply(saved_name.clone()), cx);
+            assert_eq!(s.store.config.effect, Effect::Static { color: Rgb(10, 20, 30) });
+            assert!((s.store.config.brightness - 0.8).abs() < 1e-4);
+
+            // Delete and Undo restores the look.
+            s.handle_looks_action(LooksAction::Delete(saved_name.clone()), cx);
+            assert!(s.store.config.looks.is_empty());
+            s.handle_looks_action(LooksAction::Undo, cx);
+            assert_eq!(s.store.config.looks.len(), 1);
+            assert_eq!(s.store.config.looks[0].name, saved_name);
+        });
+    });
+    vcx.run_until_parked();
+}
+
+#[gpui::test]
+fn keys_view_eight_modifiers_capture_and_macro_mode(cx: &mut TestAppContext) {
+    use uncoil_core::features::keymap::{Function, Layer};
+    use uncoil_core::ipc::{KeyInfo, KeyMapping, MacroInfo};
+    use uncoil_gpui::views::keys::KeysAction;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (ent, vcx) = temp_shell(&dir, cx);
+    vcx.simulate_accessibility_activation();
+
+    vcx.update(|window, cx| {
+        ent.update(cx, |s, cx| {
+            s.pipe_devices = vec![DeviceInfo {
+                id: "razer-blackwidow-v4-pro-75".into(),
+                name: "Razer BlackWidow V4 Pro 75%".into(),
+                kind: Kind::Keyboard,
+                product_id: 0x02a6,
+                connection: "usb".into(),
+                features: vec![Feature::Keymap, Feature::Profiles, Feature::Macros],
+                hw_effect: None,
+                support: uncoil_core::device::Support::Supported,
+            }];
+            s.active_tab = ActiveTab::Device("razer-blackwidow-v4-pro-75".into());
+            s.active_page = RailPage::Keys;
+            let mut ks = KeysViewState::for_device("razer-blackwidow-v4-pro-75");
+            ks.selected_profile = Some(1);
+            ks.caps = Some(Capabilities {
+                id: "razer-blackwidow-v4-pro-75".into(),
+                name: "Razer BlackWidow V4 Pro 75%".into(),
+                kind: Kind::Keyboard,
+                connected: true,
+                features: vec![Feature::Keymap, Feature::Profiles, Feature::Macros],
+                hw_effects: Vec::new(),
+                keymap_layers: vec![Layer::Normal, Layer::Hypershift],
+                keys: vec![KeyInfo { id: 0x19, name: "P".into(), led: Some("P".into()) }],
+                dial_modes: Vec::new(),
+                probed: None,
+                support: uncoil_core::device::Support::Supported,
+                checks: Vec::new(),
+                unverified: Vec::new(),
+                actuation: None,
+                scroll_v2_mode: false,
+            });
+            ks.normal_map.insert(
+                "P".into(),
+                KeyMapping::new(1, 0x19, "P".into(), Layer::Normal, Function::parse_spec("key P").unwrap()),
+            );
+            ks.macros = vec![MacroInfo { id: 1, name: "Copy".into(), size: 10 }];
+            ks.selected_key = Some("P".into());
+            ks.sync_draft_for_selected();
+            s.keys = Some(ks);
+
+            // Toggle two modifiers (e.g. lctrl + rshift)
+            s.handle_keys_action(
+                KeysAction::ToggleModifier { key_name: "P".into(), mod_spec: "lctrl".into() },
+                window,
+                cx,
+            );
+            s.handle_keys_action(
+                KeysAction::ToggleModifier { key_name: "P".into(), mod_spec: "rshift".into() },
+                window,
+                cx,
+            );
+            let k = s.keys.as_ref().unwrap();
+            assert_eq!(k.draft_mods, vec!["lctrl", "rshift"]);
+            assert!(k.staged.contains_key("P"));
+
+            // Arm, cancel, then capture a shortcut keystroke
+            s.handle_keys_action(KeysAction::ToggleCapture, window, cx);
+            assert!(s.keys.as_ref().unwrap().capturing);
+            s.handle_keys_action(KeysAction::CancelCapture, window, cx);
+            assert!(!s.keys.as_ref().unwrap().capturing);
+
+            s.handle_keys_action(KeysAction::ToggleCapture, window, cx);
+            s.handle_keys_action(
+                KeysAction::CaptureKeyDown {
+                    key_name: "P".into(),
+                    keystroke: Keystroke::parse("ctrl-shift-a").unwrap(),
+                },
+                window,
+                cx,
+            );
+            let k = s.keys.as_ref().unwrap();
+            assert!(!k.capturing);
+            assert_eq!(k.draft_usage.as_deref(), Some("A"));
+            assert!(k.staged["P"].after_spec.contains("lctrl"));
+
+            // Macro playback modes update staged spec
+            s.handle_keys_action(
+                KeysAction::SetMacroMode { key_name: "P".into(), macro_id: 1, mode: 4, times: 3 },
+                window,
+                cx,
+            );
+            let k = s.keys.as_ref().unwrap();
+            assert_eq!(k.macro_mode, 4);
+            assert_eq!(k.macro_times, 3);
+            assert_eq!(k.staged["P"].after_spec, "hold-macro 1");
+
+            s.handle_keys_action(
+                KeysAction::SetMacroMode { key_name: "P".into(), macro_id: 1, mode: 3, times: 3 },
+                window,
+                cx,
+            );
+            let k = s.keys.as_ref().unwrap();
+            assert_eq!(k.macro_mode, 3);
+            assert_eq!(k.macro_times, 3);
+            assert_eq!(k.staged["P"].after_spec, "play-macro 1 3");
+            cx.notify();
+        });
+    });
+    vcx.run_until_parked();
+}
+
+#[gpui::test]
+fn actuation_view_outliers_per_key_clamp_and_auto_cancel(cx: &mut TestAppContext) {
+    use uncoil_core::features::actuation::{ActuationThreshold, tenths_to_raw};
+    use uncoil_core::ipc::{ActuationCapabilities, ActuationDump, KeyActuation, KeyInfo};
+    use uncoil_gpui::views::actuation::{ActuationAction, ActuationScope, ActuationViewState, mode_tenths};
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (ent, vcx) = temp_shell(&dir, cx);
+    vcx.simulate_accessibility_activation();
+
+    let row = |id: u8, name: &str, tenths: u8| KeyActuation {
+        profile: 1,
+        key: id,
+        name: name.into(),
+        led: Some(name.into()),
+        threshold: ActuationThreshold {
+            release_raw: tenths_to_raw(tenths).saturating_sub(2),
+            press_raw: tenths_to_raw(tenths),
+        },
+        press_tenths: tenths,
+        release_tenths: tenths.saturating_sub(1),
+        has_original: false,
+        original_press_tenths: None,
+        ambiguous_original: false,
+    };
+
+    vcx.update(|_, cx| {
+        ent.update(cx, |s, cx| {
+            let dev_id = "razer-huntsman-v3-pro-low-profile-tkl-8khz".to_string();
+            s.pipe_devices = vec![DeviceInfo {
+                id: dev_id.clone(),
+                name: "Razer Huntsman V3 Pro Low-profile Tenkeyless 8KHz".into(),
+                kind: Kind::Keyboard,
+                product_id: 0x02d0,
+                connection: "usb".into(),
+                features: vec![Feature::Keymap, Feature::Profiles, Feature::Actuation],
+                hw_effect: None,
+                support: uncoil_core::device::Support::Supported,
+            }];
+            s.active_tab = ActiveTab::Device(dev_id.clone());
+            s.active_page = RailPage::Actuation;
+            let mut st = ActuationViewState::for_device(dev_id.clone());
+            st.selected_profile = Some(1);
+            st.caps = Some(Capabilities {
+                id: dev_id,
+                name: "Razer Huntsman V3 Pro Low-profile Tenkeyless 8KHz".into(),
+                kind: Kind::Keyboard,
+                connected: true,
+                features: vec![Feature::Keymap, Feature::Profiles, Feature::Actuation],
+                hw_effects: Vec::new(),
+                keymap_layers: Vec::new(),
+                keys: Vec::new(),
+                dial_modes: Vec::new(),
+                probed: None,
+                support: uncoil_core::device::Support::Supported,
+                checks: Vec::new(),
+                unverified: Vec::new(),
+                actuation: Some(ActuationCapabilities {
+                    min_tenths: 1,
+                    max_tenths: 27,
+                    step_tenths: 1,
+                    default_tenths: 12,
+                    keys: vec![
+                        KeyInfo { id: 1, name: "W".into(), led: Some("W".into()) },
+                        KeyInfo { id: 2, name: "A".into(), led: Some("A".into()) },
+                        KeyInfo { id: 3, name: "S".into(), led: Some("S".into()) },
+                    ],
+                }),
+                scroll_v2_mode: false,
+            });
+            let keys = vec![row(1, "W", 8), row(2, "A", 12), row(3, "S", 12)];
+            assert_eq!(mode_tenths(&keys, 12), 12);
+            st.dump = Some(ActuationDump { profile: 1, active_profile: Some(1), profiles: vec![1, 2], keys });
+            st.sync_draft_from_target();
+            s.actuation = Some(st);
+
+            // Outlier click switches to PerKey and picks the outlier key.
+            s.handle_actuation_action(ActuationAction::SelectOutlier(1), cx);
+            assert_eq!(s.actuation.as_ref().unwrap().scope, ActuationScope::PerKey);
+            assert!(s.actuation.as_ref().unwrap().selected_ids.contains(&1));
+
+            // Multi-select toggles a second key.
+            s.handle_actuation_action(ActuationAction::ToggleKeyShape("A".into()), cx);
+            assert!(s.actuation.as_ref().unwrap().selected_ids.contains(&2));
+
+            // Draft clamps strictly to max_tenths = 27.
+            s.handle_actuation_action(ActuationAction::SetDraftTenths(40), cx);
+            assert_eq!(s.actuation.as_ref().unwrap().draft_tenths, 27);
+
+            // Frozen WriteButton auto-cancels when draft_tenths changes.
+            s.handle_actuation_action(ActuationAction::OpenSave, cx);
+            assert!(s.actuation.as_ref().unwrap().save_btn.asking);
+            s.handle_actuation_action(ActuationAction::SetDraftTenths(15), cx);
+            assert!(!s.actuation.as_ref().unwrap().save_btn.asking);
+            cx.notify();
+        });
+    });
+    vcx.run_until_parked();
+}
+
+#[gpui::test]
+fn macros_view_recorder_validation_and_auto_cancel(cx: &mut TestAppContext) {
+    use uncoil_core::ipc::MacroList;
+    use uncoil_gpui::views::macros::{MacrosAction, MacrosViewState};
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (ent, vcx) = temp_shell(&dir, cx);
+    vcx.simulate_accessibility_activation();
+
+    vcx.update(|window, cx| {
+        ent.update(cx, |s, cx| {
+            let dev_id = "razer-basilisk-v3-pro".to_string();
+            s.pipe_devices = vec![DeviceInfo {
+                id: dev_id.clone(),
+                name: "Razer Basilisk V3 Pro".into(),
+                kind: Kind::Mouse,
+                product_id: 0x00ab,
+                connection: "usb".into(),
+                features: vec![Feature::Keymap, Feature::Profiles, Feature::Macros],
+                hw_effect: None,
+                support: uncoil_core::device::Support::Supported,
+            }];
+            s.active_tab = ActiveTab::Device(dev_id.clone());
+            s.active_page = RailPage::Macros;
+            let mut st = MacrosViewState::for_device(dev_id.clone());
+            st.caps = Some(Capabilities {
+                id: dev_id,
+                name: "Razer Basilisk V3 Pro".into(),
+                kind: Kind::Mouse,
+                connected: true,
+                features: vec![Feature::Keymap, Feature::Profiles, Feature::Macros],
+                hw_effects: Vec::new(),
+                keymap_layers: Vec::new(),
+                keys: Vec::new(),
+                dial_modes: Vec::new(),
+                probed: None,
+                support: uncoil_core::device::Support::Supported,
+                checks: Vec::new(),
+                unverified: Vec::new(),
+                actuation: None,
+                scroll_v2_mode: false,
+            });
+            st.list = Some(MacroList { storage: Default::default(), macros: Vec::new() });
+            s.macros = Some(st);
+
+            // Drive recorder through a chord and stop.
+            s.handle_macros_action(MacrosAction::SetName("Quick Copy".into()), window, cx);
+            s.handle_macros_action(MacrosAction::ToggleRecording, window, cx);
+            assert!(s.macros.as_ref().unwrap().recording);
+            s.handle_macros_action(MacrosAction::RecordKey { down: true, key: "LCTRL".into() }, window, cx);
+            s.handle_macros_action(MacrosAction::RecordKey { down: true, key: "C".into() }, window, cx);
+            s.handle_macros_action(MacrosAction::RecordKey { down: false, key: "C".into() }, window, cx);
+            s.handle_macros_action(MacrosAction::RecordKey { down: false, key: "LCTRL".into() }, window, cx);
+            s.handle_macros_action(MacrosAction::StopRecording, window, cx);
+            let m = s.macros.as_ref().unwrap();
+            assert!(!m.recording);
+            assert_eq!(m.steps, "tap LCTRL+C");
+            assert!(m.is_dirty());
+
+            // Open Save, then mutate steps -> frozen WriteButton auto-cancels; invalid steps block save.
+            s.handle_macros_action(MacrosAction::OpenSave, window, cx);
+            assert!(s.macros.as_ref().unwrap().save_btn.asking);
+            s.handle_macros_action(MacrosAction::SetSteps("not_a_step".into()), window, cx);
+            let m = s.macros.as_ref().unwrap();
+            assert!(!m.save_btn.asking);
+            assert!(m.step_validation_error().is_some());
+            assert!(!m.is_dirty());
             cx.notify();
         });
     });

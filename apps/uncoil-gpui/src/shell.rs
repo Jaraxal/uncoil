@@ -10,6 +10,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
+use uncoil_core::build_info;
 use uncoil_core::config::Status;
 use uncoil_core::device::{Kind, Support};
 use uncoil_core::features::Feature;
@@ -19,11 +20,17 @@ use uncoil_core::features::keymap::{Function, Layer};
 use uncoil_core::features::oled::OledState;
 use uncoil_core::features::profile::ProfileInfo;
 use uncoil_core::ipc::{
-    Capabilities, Command, DeviceInfo, FeatureCheck, KeyMapping, KeyResetArgs, KeySetArgs, LayerArgs, OledSetArgs,
-    ProfileArgs, WriteResult,
+    ActuationDump, ActuationDumpArgs, ActuationResetArgs, ActuationSetArgs, ActuationWriteResult, Capabilities,
+    Command, DeviceInfo, FeatureCheck, KeyMapping, KeyResetArgs, KeySetArgs, LayerArgs, MacroArgs, MacroCreateArgs,
+    MacroDeleteArgs, MacroEntry, MacroList, MacroReplaceArgs, OledSetArgs, ProfileArgs, Program, WriteResult,
 };
 use uncoil_core::layout::PlacedDevice;
+use uncoil_core::look::Look;
 
+use crate::art::catalog::{
+    action_name_with_macros, capture_gpui_keystroke, format_key_spec, format_macro_spec, order_modifiers,
+    parse_key_mods_and_usage,
+};
 use crate::art::mice::spiral_cmds;
 use crate::art::svg_path::build_stroke_path;
 use crate::battery::{BatteryCache, short_name};
@@ -34,12 +41,20 @@ use crate::daemon::{self, DaemonClient, EngineAction};
 use crate::settings::{self, AppSettings, Theme};
 use crate::store::{ConfigStore, SAVE_DEBOUNCE, SaveError};
 use crate::theme::{MotionPolicy, RADIUS_MD, RAIL_BREAKPOINT, RAIL_W_NARROW, RAIL_W_WIDE, SwatchTheme, TOP_BAR_H};
+use crate::views::actuation::{
+    ActuationAction, ActuationScope, ActuationViewState, format_tenths_mm, render_actuation_view,
+};
 use crate::views::app_settings::{AppSettingsAction, render_app_settings_view};
 use crate::views::device_info::{DeviceInfoAction, DeviceInfoViewState, render_device_info_view};
 use crate::views::dial_screen::{DialScreenAction, DialScreenViewState, render_dial_screen_view};
 use crate::views::engine::{EngineViewAction, EngineViewState, render_engine_view};
 use crate::views::keys::{KeysAction, KeysViewState, PendingKeyEdit, render_keys_view};
 use crate::views::lighting::{LightingAction, LightingViewState, apply_lighting_action, render_lighting_view};
+use crate::views::looks::{
+    LooksAction, LooksViewState, add_program, apply_look, delete_look, import_look, remove_program, rename_look,
+    render_looks_view, replace_look, save_current_look, undo_look_change,
+};
+use crate::views::macros::{MacrosAction, MacrosViewState, RECORD_IDLE_SECS, render_macros_view};
 use crate::views::studio::{StudioAction, StudioViewState, apply_studio_action, render_studio_view};
 
 actions!(
@@ -96,7 +111,10 @@ pub enum ActiveTab {
 pub enum RailPage {
     Lighting,
     Studio,
+    Looks,
     Keys,
+    Actuation,
+    Macros,
     DialScreen,
     DeviceInfo,
     AppSettings,
@@ -128,6 +146,7 @@ pub struct AppShell {
     pub pipe_devices: Vec<DeviceInfo>,
     pub pipe_reachable: bool,
     pub dismissed_conflicts: HashSet<String>,
+    pub dismissed_build_mismatch: bool,
 
     pub active_tab: ActiveTab,
     pub active_page: RailPage,
@@ -138,14 +157,28 @@ pub struct AppShell {
 
     pub lighting: LightingViewState,
     pub studio: StudioViewState,
+    pub looks: LooksViewState,
     pub keys: Option<KeysViewState>,
+    pub actuation: Option<ActuationViewState>,
+    pub macros: Option<MacrosViewState>,
     pub dial_screen: Option<DialScreenViewState>,
     pub device_info: Option<DeviceInfoViewState>,
     pub engine_view: EngineViewState,
 
     pub focus_handle: FocusHandle,
+    pub looks_name_focus: FocusHandle,
+    pub looks_prog_focus: FocusHandle,
     pub keys_search_focus: FocusHandle,
+    pub keys_capture_focus: FocusHandle,
     pub keys_review_focus: FocusHandle,
+    pub actuation_save_focus: FocusHandle,
+    pub actuation_restore_focus: FocusHandle,
+    pub macros_name_focus: FocusHandle,
+    pub macros_steps_focus: FocusHandle,
+    pub macros_record_focus: FocusHandle,
+    pub macros_save_focus: FocusHandle,
+    pub macros_delete_focus: FocusHandle,
+    pub macro_record_timer: Option<Task<()>>,
     pub dial_write_focus: FocusHandle,
     pub oled_write_focus: FocusHandle,
     pub save_task: Option<Task<()>>,
@@ -168,8 +201,18 @@ impl AppShell {
         cx: &mut Context<Self>,
     ) -> Self {
         let focus_handle = cx.focus_handle();
+        let looks_name_focus = cx.focus_handle();
+        let looks_prog_focus = cx.focus_handle();
         let keys_search_focus = cx.focus_handle();
+        let keys_capture_focus = cx.focus_handle();
         let keys_review_focus = cx.focus_handle();
+        let actuation_save_focus = cx.focus_handle();
+        let actuation_restore_focus = cx.focus_handle();
+        let macros_name_focus = cx.focus_handle();
+        let macros_steps_focus = cx.focus_handle();
+        let macros_record_focus = cx.focus_handle();
+        let macros_save_focus = cx.focus_handle();
+        let macros_delete_focus = cx.focus_handle();
         let dial_write_focus = cx.focus_handle();
         let oled_write_focus = cx.focus_handle();
         window.focus(&focus_handle, cx);
@@ -188,6 +231,7 @@ impl AppShell {
             pipe_devices: Vec::new(),
             pipe_reachable: false,
             dismissed_conflicts: HashSet::new(),
+            dismissed_build_mismatch: false,
             active_tab: ActiveTab::Desk,
             active_page: RailPage::Lighting,
             desk_cache: DeskCache::new(),
@@ -196,13 +240,27 @@ impl AppShell {
             reduced_motion,
             lighting: LightingViewState::default(),
             studio: StudioViewState::default(),
+            looks: LooksViewState::default(),
             keys: None,
+            actuation: None,
+            macros: None,
             dial_screen: None,
             device_info: None,
             engine_view: EngineViewState::default(),
             focus_handle,
+            looks_name_focus,
+            looks_prog_focus,
             keys_search_focus,
+            keys_capture_focus,
             keys_review_focus,
+            actuation_save_focus,
+            actuation_restore_focus,
+            macros_name_focus,
+            macros_steps_focus,
+            macros_record_focus,
+            macros_save_focus,
+            macros_delete_focus,
+            macro_record_timer: None,
             dial_write_focus,
             oled_write_focus,
             save_task: None,
@@ -275,6 +333,16 @@ impl AppShell {
                     if let Some(k) = &mut shell.keys {
                         k.sync_drawer(active_conn);
                     }
+                    if let Some(a) = &mut shell.actuation {
+                        a.sync_buttons(active_conn);
+                    }
+                    if let Some(m) = &mut shell.macros {
+                        if !active_conn {
+                            m.stop_recording();
+                            shell.macro_record_timer = None;
+                        }
+                        m.sync_buttons(active_conn);
+                    }
                     if let Some(ds) = &mut shell.dial_screen {
                         ds.sync_buttons(active_conn);
                     }
@@ -339,6 +407,13 @@ impl AppShell {
         if self.active_tab == tab {
             return;
         }
+        if let Some(k) = &mut self.keys {
+            k.disarm_capture();
+        }
+        if let Some(m) = &mut self.macros {
+            m.stop_recording();
+            self.macro_record_timer = None;
+        }
         self.active_tab = tab.clone();
         match tab {
             ActiveTab::Desk => self.active_page = RailPage::Lighting,
@@ -348,6 +423,12 @@ impl AppShell {
                 if feats.contains(&Feature::Keymap) {
                     self.active_page = RailPage::Keys;
                     self.load_keys_for(id, cx);
+                } else if feats.contains(&Feature::Actuation) {
+                    self.active_page = RailPage::Actuation;
+                    self.load_actuation_for(id, None, cx);
+                } else if feats.contains(&Feature::Macros) {
+                    self.active_page = RailPage::Macros;
+                    self.load_macros_for(id, cx);
                 } else if feats.contains(&Feature::Dial) || feats.contains(&Feature::Oled) {
                     self.active_page = RailPage::DialScreen;
                     self.load_dial_screen_for(id, cx);
@@ -361,10 +442,22 @@ impl AppShell {
     }
 
     pub fn select_page(&mut self, page: RailPage, cx: &mut Context<Self>) {
+        if let Some(k) = &mut self.keys {
+            k.disarm_capture();
+        }
+        if let Some(m) = &mut self.macros {
+            m.stop_recording();
+            self.macro_record_timer = None;
+        }
         self.active_page = page;
+        if page == RailPage::Looks && !cfg!(target_os = "macos") {
+            self.refresh_running_programs(cx);
+        }
         if let ActiveTab::Device(id) = self.active_tab.clone() {
             match page {
                 RailPage::Keys => self.load_keys_for(id, cx),
+                RailPage::Actuation => self.load_actuation_for(id, None, cx),
+                RailPage::Macros => self.load_macros_for(id, cx),
                 RailPage::DialScreen => self.load_dial_screen_for(id, cx),
                 RailPage::DeviceInfo => self.load_device_info_for(id, cx),
                 _ => {}
@@ -456,7 +549,15 @@ impl AppShell {
                     } else {
                         (Vec::new(), Vec::new())
                     };
-                    Ok::<_, daemon::DaemonFailure>((caps, profiles, normal, fn_map))
+                    let macros = if caps.features.contains(&Feature::Macros) {
+                        client
+                            .call_blocking::<MacroList>(Some(&id), &Command::MacroList)
+                            .map(|l| l.macros)
+                            .unwrap_or_default()
+                    } else {
+                        Vec::new()
+                    };
+                    Ok::<_, daemon::DaemonFailure>((caps, profiles, normal, fn_map, macros))
                 })
                 .await;
             let _ = this.update(cx, |shell, cx| {
@@ -466,7 +567,7 @@ impl AppShell {
                 {
                     k.loading = false;
                     match res {
-                        Ok((caps, profiles, normal, fn_map)) => {
+                        Ok((caps, profiles, normal, fn_map, macros)) => {
                             k.caps = Some(caps);
                             if let Some(p) = profiles {
                                 k.apply_profile_list(p);
@@ -476,6 +577,8 @@ impl AppShell {
                             }
                             k.normal_map = normal.into_iter().map(|m| (m.name.clone(), m)).collect();
                             k.fn_map = fn_map.into_iter().map(|m| (m.name.clone(), m)).collect();
+                            k.macros = macros;
+                            k.sync_draft_for_selected();
                             k.error = None;
                         }
                         Err(e) => k.error = Some(e.message),
@@ -786,6 +889,7 @@ impl AppShell {
                 k.profile_needed = false;
                 k.staged.clear();
                 k.results = None;
+                k.disarm_capture();
                 k.sync_drawer(conn);
                 self.reload_keymap_layer(id, p, cx);
             }
@@ -794,11 +898,12 @@ impl AppShell {
                     k.layer = layer;
                     k.staged.clear();
                     k.results = None;
+                    k.disarm_capture();
+                    k.sync_draft_for_selected();
                     k.sync_drawer(conn);
                 }
             }
             KeysAction::SelectKey(name) => {
-                // Map LED shape name back to keymap name when applicable
                 let mapped = k
                     .caps
                     .as_ref()
@@ -806,6 +911,8 @@ impl AppShell {
                     .map(|ki| ki.name.clone())
                     .unwrap_or(name);
                 k.selected_key = Some(mapped);
+                k.disarm_capture();
+                k.sync_draft_for_selected();
             }
             KeysAction::FocusKey(name) => {
                 k.focused_key = Some(name);
@@ -813,9 +920,125 @@ impl AppShell {
             KeysAction::SearchKey(q) => {
                 k.search = q;
             }
+            KeysAction::ToggleModifier { key_name, mod_spec } => {
+                let mut mods: Vec<&str> = k.draft_mods.iter().map(String::as_str).collect();
+                let spec_ref = mod_spec.as_str();
+                if mods.contains(&spec_ref) {
+                    mods.retain(|x| *x != spec_ref);
+                } else {
+                    mods.push(spec_ref);
+                }
+                let next_mods = order_modifiers(&mods);
+                if let Some(spec) = format_key_spec(&next_mods, k.draft_usage.as_deref())
+                    && let Ok(parsed) = Function::parse_spec(&spec)
+                    && let Some(before_desc) = k.active_map().get(&key_name).map(|m| m.description.clone())
+                {
+                    let desc = parsed.describe();
+                    k.draft_mods = next_mods;
+                    k.staged.insert(
+                        key_name.clone(),
+                        PendingKeyEdit {
+                            key_name,
+                            before_desc,
+                            after_spec: spec,
+                            after_desc: desc,
+                            kind: StagedWriteKind::Set,
+                        },
+                    );
+                    k.results = None;
+                    k.sync_drawer(conn);
+                }
+            }
+            KeysAction::ToggleCapture => {
+                if k.capturing {
+                    k.disarm_capture();
+                } else {
+                    k.capturing = true;
+                    k.capture_error = None;
+                    window.focus(&self.keys_capture_focus, cx);
+                }
+            }
+            KeysAction::CancelCapture => {
+                k.disarm_capture();
+            }
+            KeysAction::CaptureKeyDown { key_name, keystroke } => {
+                if let Some((mods, usage)) = capture_gpui_keystroke(&keystroke)
+                    && let Some(spec) = format_key_spec(&mods, Some(&usage))
+                    && let Ok(parsed) = Function::parse_spec(&spec)
+                    && let Some(before_desc) = k.active_map().get(&key_name).map(|m| m.description.clone())
+                {
+                    k.draft_mods = mods;
+                    k.draft_usage = Some(usage);
+                    k.disarm_capture();
+                    k.staged.insert(
+                        key_name.clone(),
+                        PendingKeyEdit {
+                            key_name,
+                            before_desc,
+                            after_spec: spec,
+                            after_desc: parsed.describe(),
+                            kind: StagedWriteKind::Set,
+                        },
+                    );
+                    k.results = None;
+                    k.sync_drawer(conn);
+                } else if !matches!(keystroke.key.as_str(), "control" | "shift" | "alt" | "platform" | "function") {
+                    k.capture_error = Some(format!("“{}” isn't supported for shortcut capture.", keystroke.key));
+                }
+            }
+            KeysAction::CaptureKeyUp { key_name, keystroke } => {
+                if let Some((mods, usage)) = capture_gpui_keystroke(&keystroke)
+                    && let Some(spec) = format_key_spec(&mods, Some(&usage))
+                    && let Ok(parsed) = Function::parse_spec(&spec)
+                    && let Some(before_desc) = k.active_map().get(&key_name).map(|m| m.description.clone())
+                {
+                    k.draft_mods = mods;
+                    k.draft_usage = Some(usage);
+                    k.disarm_capture();
+                    k.staged.insert(
+                        key_name.clone(),
+                        PendingKeyEdit {
+                            key_name,
+                            before_desc,
+                            after_spec: spec,
+                            after_desc: parsed.describe(),
+                            kind: StagedWriteKind::Set,
+                        },
+                    );
+                    k.results = None;
+                    k.sync_drawer(conn);
+                }
+            }
+            KeysAction::SetMacroMode { key_name, macro_id, mode, times } => {
+                let spec = format_macro_spec(mode, macro_id, times);
+                if let Some(before_desc) = k.active_map().get(&key_name).map(|m| m.description.clone()) {
+                    let desc = action_name_with_macros(&spec, &spec, &id, &k.macros);
+                    k.macro_mode = mode;
+                    k.macro_times = times.max(1);
+                    k.staged.insert(
+                        key_name.clone(),
+                        PendingKeyEdit {
+                            key_name,
+                            before_desc,
+                            after_spec: spec,
+                            after_desc: desc,
+                            kind: StagedWriteKind::Set,
+                        },
+                    );
+                    k.results = None;
+                    k.sync_drawer(conn);
+                }
+            }
             KeysAction::StageSet { key_name, spec, label } => {
                 if let Some(m) = k.active_map().get(&key_name) {
                     let before_desc = m.description.clone();
+                    if let Some((mods, usage)) = parse_key_mods_and_usage(&spec) {
+                        k.draft_mods = mods;
+                        k.draft_usage = usage;
+                    } else {
+                        k.draft_mods.clear();
+                        k.draft_usage = None;
+                    }
                     k.staged.insert(
                         key_name.clone(),
                         PendingKeyEdit {
@@ -832,19 +1055,13 @@ impl AppShell {
             }
             KeysAction::StageReset { key_name } => {
                 if let Some(m) = k.active_map().get(&key_name) {
-                    let after_desc = m
-                        .original_function
-                        .as_ref()
-                        .or(m.default_function.as_ref())
-                        .map(|f| f.describe())
-                        .unwrap_or_else(|| "Original".into());
                     k.staged.insert(
                         key_name.clone(),
                         PendingKeyEdit {
                             key_name,
                             before_desc: m.description.clone(),
                             after_spec: String::new(),
-                            after_desc,
+                            after_desc: "Original".into(),
                             kind: StagedWriteKind::Reset,
                         },
                     );
@@ -1042,6 +1259,725 @@ impl AppShell {
                             }
                             k.results = Some(outcomes);
                             k.sync_drawer(conn);
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+        }
+        cx.notify();
+    }
+
+    fn refresh_running_programs(&mut self, cx: &mut Context<Self>) {
+        let client = self.daemon.clone();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { client.call_blocking::<Vec<Program>>(None, &Command::Programs) })
+                .await;
+            let _ = this.update(cx, |shell, cx| {
+                if let Ok(list) = res {
+                    shell.looks.running_programs = list;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn handle_looks_action(&mut self, action: LooksAction, cx: &mut Context<Self>) {
+        match action {
+            LooksAction::Apply(name) => {
+                self.looks.outcome = None;
+                if apply_look(&mut self.looks, &mut self.store.config, &name) {
+                    self.schedule_save(cx);
+                }
+            }
+            LooksAction::ToggleDetails(name) => {
+                self.looks.outcome = None;
+                if self.looks.open_name.as_deref() == Some(name.as_str()) {
+                    self.looks.open_name = None;
+                    self.looks.rename_draft.clear();
+                } else {
+                    self.looks.open_name = Some(name.clone());
+                    self.looks.rename_draft = name;
+                    if !cfg!(target_os = "macos") {
+                        self.refresh_running_programs(cx);
+                    }
+                }
+            }
+            LooksAction::SaveCurrent => {
+                self.looks.outcome = None;
+                let created = save_current_look(&mut self.looks, &mut self.store.config);
+                self.looks.outcome = Some((format!("Saved “{created}”."), false));
+                self.schedule_save(cx);
+            }
+            LooksAction::RenameDraft(s) => {
+                self.looks.rename_draft = s;
+            }
+            LooksAction::CommitRename => {
+                if let Some(old) = self.looks.open_name.clone() {
+                    let wanted = self.looks.rename_draft.clone();
+                    if rename_look(&mut self.looks, &mut self.store.config, &old, &wanted) {
+                        self.schedule_save(cx);
+                    }
+                }
+            }
+            LooksAction::Replace(name) => {
+                if replace_look(&mut self.looks, &mut self.store.config, &name) {
+                    self.schedule_save(cx);
+                }
+            }
+            LooksAction::Delete(name) => {
+                if delete_look(&mut self.looks, &mut self.store.config, &name) {
+                    self.schedule_save(cx);
+                }
+            }
+            LooksAction::Undo => {
+                if undo_look_change(&mut self.looks, &mut self.store.config) {
+                    self.schedule_save(cx);
+                }
+            }
+            LooksAction::RefreshPrograms => self.refresh_running_programs(cx),
+            LooksAction::ProgramDraft(p) => {
+                self.looks.program_draft = p;
+            }
+            LooksAction::AddProgram(p) => {
+                if let Some(open) = self.looks.open_name.clone()
+                    && add_program(&mut self.looks, &mut self.store.config, &open, &p)
+                {
+                    self.schedule_save(cx);
+                }
+            }
+            LooksAction::RemoveProgram(p) => {
+                if let Some(open) = self.looks.open_name.clone()
+                    && remove_program(&mut self.looks, &mut self.store.config, &open, &p)
+                {
+                    self.schedule_save(cx);
+                }
+            }
+            LooksAction::ImportPrompt => {
+                let rx = cx.prompt_for_paths(gpui::PathPromptOptions {
+                    files: true,
+                    directories: false,
+                    multiple: false,
+                    prompt: Some("Open look file".into()),
+                });
+                cx.spawn(async move |this, cx| {
+                    let Ok(Ok(Some(paths))) = rx.await else { return };
+                    let Some(path) = paths.into_iter().next() else { return };
+                    let parsed = cx
+                        .background_executor()
+                        .spawn(async move {
+                            let meta = std::fs::metadata(&path).map_err(|e| format!("Could not read file: {e}"))?;
+                            if meta.len() > uncoil_core::look::MAX_FILE as u64 {
+                                return Err("This file isn't an uncoil look.".to_string());
+                            }
+                            let text =
+                                std::fs::read_to_string(&path).map_err(|e| format!("Could not read file: {e}"))?;
+                            Look::from_file(&text)
+                        })
+                        .await;
+                    let _ = this.update(cx, |shell, cx| {
+                        match parsed {
+                            Ok(look) => {
+                                let name = import_look(&mut shell.looks, &mut shell.store.config, look);
+                                shell.looks.outcome =
+                                    Some((format!("Added “{name}”. Click it to put it on your desk."), false));
+                                shell.schedule_save(cx);
+                            }
+                            Err(e) => shell.looks.outcome = Some((e, true)),
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+            LooksAction::Export(name) => {
+                let Some(look) = self.store.config.looks.iter().find(|l| l.name == name).cloned() else { return };
+                let dir = std::env::var_os("HOME")
+                    .map(|h| std::path::PathBuf::from(h).join("Downloads"))
+                    .filter(|p| p.is_dir())
+                    .unwrap_or_else(std::env::temp_dir);
+                let suggested = look.file_name();
+                let rx = cx.prompt_for_new_path(&dir, Some(&suggested));
+                cx.spawn(async move |this, cx| {
+                    let Ok(Ok(Some(dest))) = rx.await else { return };
+                    let json = look.to_file();
+                    let res = cx
+                        .background_executor()
+                        .spawn(async move {
+                            std::fs::write(&dest, json)
+                                .map(|()| dest.file_name().and_then(|n| n.to_str()).unwrap_or("look.json").to_string())
+                        })
+                        .await;
+                    let _ = this.update(cx, |shell, cx| {
+                        shell.looks.outcome = match res {
+                            Ok(fname) => Some((format!("Saved “{fname}”."), false)),
+                            Err(e) => Some((format!("Could not save look: {e}"), true)),
+                        };
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn load_actuation_for(&mut self, id: String, profile: Option<u8>, cx: &mut Context<Self>) {
+        let mut st = self
+            .actuation
+            .take()
+            .filter(|a| a.device_id == id)
+            .unwrap_or_else(|| ActuationViewState::for_device(id.clone()));
+        st.loading = true;
+        st.error = None;
+        self.actuation = Some(st);
+        let req_id = id.clone();
+        let client = self.daemon.clone();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let caps =
+                        client.call_blocking::<Capabilities>(Some(&id), &Command::Capabilities(Default::default()))?;
+                    let dump = client.call_blocking::<ActuationDump>(
+                        Some(&id),
+                        &Command::ActuationDump(ActuationDumpArgs { profile }),
+                    )?;
+                    Ok::<_, daemon::DaemonFailure>((caps, dump))
+                })
+                .await;
+            let _ = this.update(cx, |shell, cx| {
+                let conn = shell.is_device_connected(&req_id);
+                if let Some(a) = &mut shell.actuation
+                    && a.device_id == req_id
+                {
+                    a.loading = false;
+                    match res {
+                        Ok((caps, dump)) => {
+                            a.caps = Some(caps);
+                            a.selected_profile = Some(dump.profile);
+                            let valid: std::collections::BTreeSet<u8> = dump.keys.iter().map(|k| k.key).collect();
+                            a.selected_ids.retain(|k| valid.contains(k));
+                            a.dump = Some(dump);
+                            a.sync_draft_from_target();
+                            a.error = None;
+                        }
+                        Err(e) => a.error = Some(e.message),
+                    }
+                    a.sync_buttons(conn);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn handle_actuation_action(&mut self, action: ActuationAction, cx: &mut Context<Self>) {
+        let Some(id) = self.actuation.as_ref().map(|a| a.device_id.clone()) else { return };
+        let conn = self.is_device_connected(&id);
+        let Some(a) = &mut self.actuation else { return };
+
+        match action {
+            ActuationAction::Reload => {
+                let prof = a.selected_profile;
+                self.load_actuation_for(id, prof, cx);
+            }
+            ActuationAction::SelectProfile(p) => {
+                a.selected_profile = Some(p);
+                a.outcome = None;
+                a.picked = false;
+                a.sync_buttons(conn);
+                self.load_actuation_for(id, Some(p), cx);
+            }
+            ActuationAction::SetScope(scope) => {
+                a.scope = scope;
+                a.outcome = None;
+                a.sync_draft_from_target();
+                a.sync_buttons(conn);
+            }
+            ActuationAction::ToggleKeyShape(shape) => {
+                if let Some(kid) = a
+                    .dump
+                    .as_ref()
+                    .and_then(|d| d.keys.iter().find(|k| k.led.as_deref() == Some(shape.as_str())))
+                    .map(|k| k.key)
+                {
+                    if a.scope != ActuationScope::PerKey {
+                        a.scope = ActuationScope::PerKey;
+                        a.selected_ids.clear();
+                        a.selected_ids.insert(kid);
+                    } else if !a.selected_ids.insert(kid) {
+                        a.selected_ids.remove(&kid);
+                    }
+                    a.outcome = None;
+                    a.sync_draft_from_target();
+                    a.sync_buttons(conn);
+                }
+            }
+            ActuationAction::SelectOutlier(kid) => {
+                a.scope = ActuationScope::PerKey;
+                a.selected_ids.clear();
+                a.selected_ids.insert(kid);
+                a.outcome = None;
+                a.sync_draft_from_target();
+                a.sync_buttons(conn);
+            }
+            ActuationAction::SetDraftTenths(t) => {
+                let lo = a.min_tenths();
+                let hi = a.max_tenths();
+                a.draft_tenths = t.clamp(lo, hi);
+                a.picked = true;
+                a.sync_buttons(conn);
+            }
+            ActuationAction::OpenSave => {
+                let locked = crate::components::check_notice::feature_locked(a.caps.as_ref(), Feature::Actuation);
+                let dis = !conn || locked || a.dump.is_none();
+                let snap = a.snapshot_key(conn);
+                let p = a.dump.as_ref().map(|d| d.profile).or(a.selected_profile).unwrap_or(1);
+                a.save_btn.open(
+                    dis,
+                    a.busy,
+                    Some(format!("Profile {p} · {}", format_tenths_mm(a.draft_tenths))),
+                    "Writes to onboard keyboard memory with read-back verification.".into(),
+                    Some(snap),
+                );
+            }
+            ActuationAction::CancelSave => {
+                a.save_btn.cancel();
+            }
+            ActuationAction::OpenRestore => {
+                let locked = crate::components::check_notice::feature_locked(a.caps.as_ref(), Feature::Actuation);
+                let dis = !conn || locked || a.dump.is_none() || a.restorable_count() == 0;
+                let snap = a.snapshot_key(conn);
+                let p = a.dump.as_ref().map(|d| d.profile).or(a.selected_profile).unwrap_or(1);
+                let cnt = a.restorable_count();
+                a.restore_btn.open(
+                    dis,
+                    a.busy,
+                    Some(format!("Profile {p} · Restore {cnt} key(s)")),
+                    "Restores keys changed by uncoil back to their recorded original values.".into(),
+                    Some(snap),
+                );
+            }
+            ActuationAction::CancelRestore => {
+                a.restore_btn.cancel();
+            }
+            ActuationAction::RunCheck => {
+                a.checking = true;
+                a.error = None;
+                let req_id = id.clone();
+                let client = self.daemon.clone();
+                cx.spawn(async move |this, cx| {
+                    let res = cx
+                        .background_executor()
+                        .spawn(async move { client.call_blocking::<Vec<FeatureCheck>>(Some(&id), &Command::CheckRun) })
+                        .await;
+                    let _ = this.update(cx, |shell, cx| {
+                        let conn = shell.is_device_connected(&req_id);
+                        if let Some(a) = &mut shell.actuation
+                            && a.device_id == req_id
+                        {
+                            a.checking = false;
+                            match res {
+                                Ok(checks) => {
+                                    if let Some(c) = &mut a.caps {
+                                        c.checks = checks;
+                                    }
+                                    a.error = None;
+                                }
+                                Err(e) => a.error = Some(e.message),
+                            }
+                            a.sync_buttons(conn);
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+            ActuationAction::ConfirmSave | ActuationAction::ConfirmRestore => {
+                let is_restore = matches!(action, ActuationAction::ConfirmRestore);
+                let locked = crate::components::check_notice::feature_locked(a.caps.as_ref(), Feature::Actuation);
+                let dis = !conn || locked || a.dump.is_none() || (is_restore && a.restorable_count() == 0);
+                let snap = a.snapshot_key(conn);
+                let ok = if is_restore {
+                    a.restore_btn.confirm(dis, a.busy, Some(&snap))
+                } else {
+                    a.save_btn.confirm(dis, a.busy, Some(&snap))
+                };
+                if !ok {
+                    cx.notify();
+                    return;
+                }
+                let Some(dump) = a.dump.clone() else { return };
+                let profile = dump.profile;
+                let all = a.scope == ActuationScope::All;
+                let keys: Vec<String> =
+                    if all { Vec::new() } else { a.selected_ids.iter().map(|k| format!("#{k}")).collect() };
+                let tenths = a.draft_tenths.clamp(a.min_tenths(), a.max_tenths());
+                let cmd = if is_restore {
+                    Command::ActuationReset(ActuationResetArgs { profile, all, keys, write: true })
+                } else {
+                    Command::ActuationSet(ActuationSetArgs { profile, all, keys, tenths, write: true })
+                };
+                a.busy = true;
+                a.outcome = None;
+                let req_id = id.clone();
+                let client = self.daemon.clone();
+                cx.spawn(async move |this, cx| {
+                    let res = cx
+                        .background_executor()
+                        .spawn(async move {
+                            let wr = client.call_blocking::<ActuationWriteResult>(Some(&id), &cmd)?;
+                            let refreshed = client
+                                .call_blocking::<ActuationDump>(
+                                    Some(&id),
+                                    &Command::ActuationDump(ActuationDumpArgs { profile: Some(profile) }),
+                                )
+                                .ok();
+                            Ok::<_, daemon::DaemonFailure>((wr, refreshed))
+                        })
+                        .await;
+                    let _ = this.update(cx, |shell, cx| {
+                        let conn = shell.is_device_connected(&req_id);
+                        if let Some(a) = &mut shell.actuation
+                            && a.device_id == req_id
+                        {
+                            a.busy = false;
+                            match res {
+                                Ok((wr, refreshed)) => {
+                                    let msg = if let Some(pe) = &wr.partial_error {
+                                        (format!("Partial failure: {pe}"), true)
+                                    } else if !wr.verified {
+                                        ("Read-back did not match the requested value.".into(), true)
+                                    } else if wr.unchanged {
+                                        ("Already set to that actuation point.".into(), false)
+                                    } else {
+                                        (
+                                            format!(
+                                                "Saved and verified {} key(s) on Profile {}.",
+                                                wr.applied_keys.len(),
+                                                wr.profile
+                                            ),
+                                            false,
+                                        )
+                                    };
+                                    a.outcome = Some(msg);
+                                    if a.selected_profile == Some(profile)
+                                        && let Some(d) = refreshed
+                                    {
+                                        a.dump = Some(d);
+                                        a.sync_draft_from_target();
+                                    }
+                                }
+                                Err(e) => a.outcome = Some((e.message, true)),
+                            }
+                            a.sync_buttons(conn);
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn load_macros_for(&mut self, id: String, cx: &mut Context<Self>) {
+        let mut st =
+            self.macros.take().filter(|m| m.device_id == id).unwrap_or_else(|| MacrosViewState::for_device(id.clone()));
+        st.loading = true;
+        st.error = None;
+        self.macros = Some(st);
+        let req_id = id.clone();
+        let client = self.daemon.clone();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let caps =
+                        client.call_blocking::<Capabilities>(Some(&id), &Command::Capabilities(Default::default()))?;
+                    let list = client.call_blocking::<MacroList>(Some(&id), &Command::MacroList)?;
+                    Ok::<_, daemon::DaemonFailure>((caps, list))
+                })
+                .await;
+            let _ = this.update(cx, |shell, cx| {
+                let conn = shell.is_device_connected(&req_id);
+                if let Some(m) = &mut shell.macros
+                    && m.device_id == req_id
+                {
+                    m.loading = false;
+                    match res {
+                        Ok((caps, list)) => {
+                            if let Some(k) = &mut shell.keys
+                                && k.device_id == req_id
+                            {
+                                k.macros = list.macros.clone();
+                            }
+                            m.caps = Some(caps);
+                            m.list = Some(list);
+                            m.error = None;
+                        }
+                        Err(e) => m.error = Some(e.message),
+                    }
+                    m.sync_buttons(conn);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn arm_macro_record_timeout(&mut self, cx: &mut Context<Self>) {
+        self.macro_record_timer = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(RECORD_IDLE_SECS)).await;
+            let _ = this.update(cx, |shell, cx| {
+                let conn = shell.macros.as_ref().is_some_and(|m| shell.is_device_connected(&m.device_id));
+                if let Some(m) = &mut shell.macros
+                    && m.recording
+                {
+                    m.stop_recording();
+                    m.sync_buttons(conn);
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    pub fn handle_macros_action(&mut self, action: MacrosAction, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.macros.as_ref().map(|m| m.device_id.clone()) else { return };
+        let conn = self.is_device_connected(&id);
+        let Some(m) = &mut self.macros else { return };
+
+        match action {
+            MacrosAction::Reload => {
+                m.stop_recording();
+                self.macro_record_timer = None;
+                self.load_macros_for(id, cx);
+            }
+            MacrosAction::NewMacro => {
+                m.load_entry(None);
+                m.outcome = None;
+                self.macro_record_timer = None;
+                m.sync_buttons(conn);
+            }
+            MacrosAction::PickMacro(mid) => {
+                m.stop_recording();
+                self.macro_record_timer = None;
+                m.busy = true;
+                m.outcome = None;
+                let req_id = id.clone();
+                let client = self.daemon.clone();
+                cx.spawn(async move |this, cx| {
+                    let res = cx
+                        .background_executor()
+                        .spawn(async move {
+                            client.call_blocking::<MacroEntry>(Some(&id), &Command::MacroGet(MacroArgs { id: mid }))
+                        })
+                        .await;
+                    let _ = this.update(cx, |shell, cx| {
+                        let conn = shell.is_device_connected(&req_id);
+                        if let Some(m) = &mut shell.macros
+                            && m.device_id == req_id
+                        {
+                            m.busy = false;
+                            match res {
+                                Ok(entry) => m.load_entry(Some(entry)),
+                                Err(e) => m.outcome = Some((e.message, true)),
+                            }
+                            m.sync_buttons(conn);
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+            MacrosAction::SetName(n) => {
+                m.name = n;
+                m.sync_buttons(conn);
+            }
+            MacrosAction::SetSteps(s) => {
+                m.steps = s;
+                m.sync_buttons(conn);
+            }
+            MacrosAction::PasteSteps => {
+                if let Some(txt) = cx.read_from_clipboard().and_then(|i| i.text()) {
+                    if !m.steps.is_empty() && !m.steps.ends_with('\n') {
+                        m.steps.push('\n');
+                    }
+                    m.steps.push_str(txt.trim_end());
+                    m.sync_buttons(conn);
+                }
+            }
+            MacrosAction::ToggleRecording => {
+                if m.recording {
+                    m.stop_recording();
+                    self.macro_record_timer = None;
+                    m.sync_buttons(conn);
+                } else {
+                    m.recording = true;
+                    window.focus(&self.macros_record_focus, cx);
+                    self.arm_macro_record_timeout(cx);
+                }
+            }
+            MacrosAction::RecordKey { down, key } => {
+                if m.recording {
+                    let lines = m.recorder.key(down, &key);
+                    m.append_lines(&lines);
+                    m.sync_buttons(conn);
+                    self.arm_macro_record_timeout(cx);
+                }
+            }
+            MacrosAction::StopRecording => {
+                m.stop_recording();
+                self.macro_record_timer = None;
+                m.sync_buttons(conn);
+            }
+            MacrosAction::OpenSave => {
+                let locked = crate::components::check_notice::feature_locked(m.caps.as_ref(), Feature::Macros);
+                let dis = !conn || locked || m.list.is_none() || !m.is_dirty();
+                let snap = m.snapshot_key(conn);
+                let warn = if m.open.is_some() {
+                    "Replaces the macro in onboard memory. Old space isn't freed."
+                } else {
+                    "Saves the macro in onboard memory."
+                };
+                m.save_btn.open(dis, m.busy, Some(m.name.trim().to_string()), warn.into(), Some(snap));
+            }
+            MacrosAction::CancelSave => {
+                m.save_btn.cancel();
+            }
+            MacrosAction::OpenDelete => {
+                let locked = crate::components::check_notice::feature_locked(m.caps.as_ref(), Feature::Macros);
+                let dis = !conn || locked || m.list.is_none() || m.open.is_none();
+                let snap = m.snapshot_key(conn);
+                let summary = m.open.as_ref().map(|o| format!("Macro {}", o.id));
+                m.delete_btn.open(
+                    dis,
+                    m.busy,
+                    summary,
+                    "Removes this macro from onboard memory. Cannot be undone here.".into(),
+                    Some(snap),
+                );
+            }
+            MacrosAction::CancelDelete => {
+                m.delete_btn.cancel();
+            }
+            MacrosAction::RunCheck => {
+                m.checking = true;
+                m.error = None;
+                let req_id = id.clone();
+                let client = self.daemon.clone();
+                cx.spawn(async move |this, cx| {
+                    let res = cx
+                        .background_executor()
+                        .spawn(async move { client.call_blocking::<Vec<FeatureCheck>>(Some(&id), &Command::CheckRun) })
+                        .await;
+                    let _ = this.update(cx, |shell, cx| {
+                        let conn = shell.is_device_connected(&req_id);
+                        if let Some(m) = &mut shell.macros
+                            && m.device_id == req_id
+                        {
+                            m.checking = false;
+                            match res {
+                                Ok(checks) => {
+                                    if let Some(c) = &mut m.caps {
+                                        c.checks = checks;
+                                    }
+                                    m.error = None;
+                                }
+                                Err(e) => m.error = Some(e.message),
+                            }
+                            m.sync_buttons(conn);
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+            MacrosAction::ConfirmSave | MacrosAction::ConfirmDelete => {
+                let is_delete = matches!(action, MacrosAction::ConfirmDelete);
+                let locked = crate::components::check_notice::feature_locked(m.caps.as_ref(), Feature::Macros);
+                let dis =
+                    !conn || locked || m.list.is_none() || if is_delete { m.open.is_none() } else { !m.is_dirty() };
+                let snap = m.snapshot_key(conn);
+                let ok = if is_delete {
+                    m.delete_btn.confirm(dis, m.busy, Some(&snap))
+                } else {
+                    m.save_btn.confirm(dis, m.busy, Some(&snap))
+                };
+                if !ok {
+                    cx.notify();
+                    return;
+                }
+                m.stop_recording();
+                self.macro_record_timer = None;
+                let cmd = if is_delete {
+                    let Some(open) = &m.open else { return };
+                    Command::MacroDelete(MacroDeleteArgs { id: open.id, write: true })
+                } else if let Some(open) = &m.open {
+                    Command::MacroReplace(MacroReplaceArgs {
+                        id: open.id,
+                        name: Some(m.name.trim().to_string()),
+                        steps: m.steps.trim().to_string(),
+                        write: true,
+                    })
+                } else {
+                    Command::MacroCreate(MacroCreateArgs {
+                        name: m.name.trim().to_string(),
+                        steps: m.steps.trim().to_string(),
+                        write: true,
+                    })
+                };
+                m.busy = true;
+                m.outcome = None;
+                let req_id = id.clone();
+                let client = self.daemon.clone();
+                cx.spawn(async move |this, cx| {
+                    let res = cx
+                        .background_executor()
+                        .spawn(async move {
+                            let wr = client.call_blocking::<WriteResult<Option<MacroEntry>>>(Some(&id), &cmd);
+                            let list = client.call_blocking::<MacroList>(Some(&id), &Command::MacroList).ok();
+                            (wr, list)
+                        })
+                        .await;
+                    let _ = this.update(cx, |shell, cx| {
+                        let conn = shell.is_device_connected(&req_id);
+                        if let Some(m) = &mut shell.macros
+                            && m.device_id == req_id
+                        {
+                            m.busy = false;
+                            if let Some(l) = res.1 {
+                                if let Some(k) = &mut shell.keys
+                                    && k.device_id == req_id
+                                {
+                                    k.macros = l.macros.clone();
+                                }
+                                m.list = Some(l);
+                            }
+                            match res.0 {
+                                Ok(wr) => {
+                                    m.load_entry(wr.after);
+                                    m.outcome = Some((
+                                        if is_delete {
+                                            "Deleted and verified.".into()
+                                        } else if wr.unchanged {
+                                            "Already stored that way.".into()
+                                        } else if wr.verified {
+                                            "Saved and verified by read-back.".into()
+                                        } else {
+                                            "Saved, but read-back did not match.".into()
+                                        },
+                                        !wr.verified && !is_delete,
+                                    ));
+                                }
+                                Err(e) => m.outcome = Some((e.message, true)),
+                            }
+                            m.sync_buttons(conn);
                         }
                         cx.notify();
                     });
@@ -1538,8 +2474,14 @@ impl Render for AppShell {
         }
 
         let engine_running = self.status.is_some();
+        let app_build_opt = build_info::build_option();
+        let build_mismatch = self.status.as_ref().is_some_and(|s| {
+            !build_info::matches(&s.version, s.build.as_deref(), build_info::VERSION, app_build_opt.as_deref())
+        });
         let engine_pill_label = if !self.status_known {
             "Engine: Checking…"
+        } else if engine_running && build_mismatch {
+            "Engine: Build differs"
         } else if engine_running {
             "Engine: Running"
         } else {
@@ -1565,7 +2507,12 @@ impl Render for AppShell {
                     .flex_shrink_0()
                     .h(px(30.0))
                     .px(px(10.0))
-                    .child(status_dot(engine_running, self.status_known && !engine_running, &theme))
+                    .when(build_mismatch, |s| s.border_color(theme.warn))
+                    .child(status_dot(
+                        engine_running && !build_mismatch,
+                        (self.status_known && !engine_running) || build_mismatch,
+                        &theme,
+                    ))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.active_tab = ActiveTab::Settings;
                         this.active_page = RailPage::Engine;
@@ -1583,7 +2530,9 @@ impl Render for AppShell {
 
         // ---- Left Rail -------------------------------------------------------------------------
         let rail_items: Vec<(RailPage, &'static str)> = match &self.active_tab {
-            ActiveTab::Desk => vec![(RailPage::Lighting, "Lighting"), (RailPage::Studio, "Studio")],
+            ActiveTab::Desk => {
+                vec![(RailPage::Lighting, "Lighting"), (RailPage::Studio, "Studio"), (RailPage::Looks, "Looks")]
+            }
             ActiveTab::Settings => vec![(RailPage::AppSettings, "App"), (RailPage::Engine, "Engine")],
             ActiveTab::Device(id) => {
                 let feats = self.device_info_for(id).map(|i| i.features.as_slice()).unwrap_or(&[]);
@@ -1591,6 +2540,12 @@ impl Render for AppShell {
                 let mut v = Vec::new();
                 if feats.contains(&Feature::Keymap) {
                     v.push((RailPage::Keys, if is_mouse { "Buttons" } else { "Keys" }));
+                }
+                if feats.contains(&Feature::Actuation) {
+                    v.push((RailPage::Actuation, "Actuation"));
+                }
+                if feats.contains(&Feature::Macros) {
+                    v.push((RailPage::Macros, "Macros"));
                 }
                 if feats.contains(&Feature::Dial) || feats.contains(&Feature::Oled) {
                     v.push((RailPage::DialScreen, "Dial & Screen"));
@@ -1711,6 +2666,64 @@ impl Render for AppShell {
 
         // ---- Banners ---------------------------------------------------------------------------
         let mut banners = div().flex().flex_col().gap(px(6.0));
+        if build_mismatch
+            && !self.dismissed_build_mismatch
+            && let Some(s) = &self.status
+        {
+            let app_v = build_info::full_version();
+            let eng_v = if s.build.as_deref().is_some_and(|b| !b.trim().is_empty()) {
+                build_info::version_with_build(&s.version, s.build.as_deref())
+            } else {
+                format!("{} (no build info)", s.version)
+            };
+            banners = banners.child(
+                div()
+                    .id("build-mismatch-banner")
+                    .role(Role::Alert)
+                    .aria_label("App and engine build mismatch")
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(10.0))
+                    .p(px(10.0))
+                    .rounded(px(RADIUS_MD))
+                    .border_1()
+                    .border_color(theme.warn)
+                    .bg(theme.surface)
+                    .child(outcome_line(
+                        format!(
+                            "App build {app_v} differs from running engine {eng_v}. Restart the engine or rebuild so both match."
+                        ),
+                        true,
+                        &theme,
+                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(6.0))
+                            .child(
+                                quiet_button("banner-open-engine", "Engine details", false, &theme)
+                                    .h(px(26.0))
+                                    .px(px(8.0))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.active_tab = ActiveTab::Settings;
+                                        this.active_page = RailPage::Engine;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                quiet_button("banner-dismiss-build", "Dismiss", false, &theme)
+                                    .h(px(26.0))
+                                    .px(px(8.0))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.dismissed_build_mismatch = true;
+                                        cx.notify();
+                                    })),
+                            ),
+                    ),
+            );
+        }
         if let Some(err) = &self.store.load_error {
             banners = banners.child(outcome_line(err.clone(), true, &theme));
         }
@@ -1848,6 +2861,23 @@ impl Render for AppShell {
                     on_action,
                 )
             }
+            RailPage::Looks => {
+                let ent = entity.clone();
+                let on_action = Rc::new(move |act: LooksAction, _w: &mut Window, cx: &mut App| {
+                    ent.update(cx, |this, cx| this.handle_looks_action(act, cx));
+                });
+                let auto_look = self.status.as_ref().and_then(|s| s.look.as_deref());
+                render_looks_view(
+                    &self.looks,
+                    &self.store.config,
+                    auto_look,
+                    &self.looks_name_focus,
+                    &self.looks_prog_focus,
+                    viewport_w - rail_w,
+                    &theme,
+                    on_action,
+                )
+            }
             RailPage::Keys => {
                 let id = match &self.active_tab {
                     ActiveTab::Device(id) => id.clone(),
@@ -1873,7 +2903,65 @@ impl Render for AppShell {
                     placed.as_ref(),
                     online,
                     &self.keys_search_focus,
+                    &self.keys_capture_focus,
                     &self.keys_review_focus,
+                    viewport_w - rail_w,
+                    &theme,
+                    on_action,
+                )
+            }
+            RailPage::Actuation => {
+                let id = match &self.active_tab {
+                    ActiveTab::Device(id) => id.clone(),
+                    _ => String::new(),
+                };
+                let name = self.device_info_for(&id).map(|i| i.name.clone()).unwrap_or_else(|| "Device".to_string());
+                let desk = self.desk_cache.get(&conn_ids, external, &self.store.config.desk);
+                let placed: Option<PlacedDevice> =
+                    desk.devices.iter().find(|(_, d)| d.id == id).map(|(_, d)| d.clone());
+                let online = conn_set.contains(&id);
+                let st = self.actuation.clone().unwrap_or_else(|| ActuationViewState::for_device(id));
+                let ent = entity.clone();
+                let on_action = Rc::new(move |act: ActuationAction, _w: &mut Window, cx: &mut App| {
+                    ent.update(cx, |this, cx| this.handle_actuation_action(act, cx));
+                });
+                render_actuation_view(
+                    &st,
+                    &name,
+                    placed.as_ref(),
+                    online,
+                    &self.actuation_save_focus,
+                    &self.actuation_restore_focus,
+                    viewport_w - rail_w,
+                    &theme,
+                    on_action,
+                )
+            }
+            RailPage::Macros => {
+                let id = match &self.active_tab {
+                    ActiveTab::Device(id) => id.clone(),
+                    _ => String::new(),
+                };
+                let (name, kind) = self
+                    .device_info_for(&id)
+                    .map(|i| (i.name.clone(), i.kind))
+                    .unwrap_or_else(|| ("Device".to_string(), Kind::Keyboard));
+                let online = conn_set.contains(&id);
+                let st = self.macros.clone().unwrap_or_else(|| MacrosViewState::for_device(id));
+                let ent = entity.clone();
+                let on_action = Rc::new(move |act: MacrosAction, w: &mut Window, cx: &mut App| {
+                    ent.update(cx, |this, cx| this.handle_macros_action(act, w, cx));
+                });
+                render_macros_view(
+                    &st,
+                    &name,
+                    kind,
+                    online,
+                    &self.macros_name_focus,
+                    &self.macros_steps_focus,
+                    &self.macros_record_focus,
+                    &self.macros_save_focus,
+                    &self.macros_delete_focus,
                     viewport_w - rail_w,
                     &theme,
                     on_action,
@@ -1911,7 +2999,10 @@ impl Render for AppShell {
                     .map(|i| (i.name.clone(), i.kind))
                     .unwrap_or_else(|| ("Device".to_string(), Kind::Other));
                 let dev_status = self.status.as_ref().and_then(|s| s.devices.iter().find(|d| d.id == id));
-                let eng_ver = self.status.as_ref().map(|s| s.version.as_str());
+                let eng_ver = self
+                    .status
+                    .as_ref()
+                    .map(|s| uncoil_core::build_info::version_with_build(&s.version, s.build.as_deref()));
                 let desk = self.desk_cache.get(&conn_ids, external, &self.store.config.desk);
                 let leds = desk.devices.iter().find(|(_, d)| d.id == id).map(|(_, d)| d.shapes.len());
                 let st = self.device_info.clone().unwrap_or_else(|| DeviceInfoViewState::for_device(id));
@@ -1919,7 +3010,7 @@ impl Render for AppShell {
                 let on_action = Rc::new(move |act: DeviceInfoAction, _w: &mut Window, cx: &mut App| {
                     ent.update(cx, |this, cx| this.handle_device_info_action(act, cx));
                 });
-                render_device_info_view(&st, &name, kind, dev_status, eng_ver, leds, &theme, on_action)
+                render_device_info_view(&st, &name, kind, dev_status, eng_ver.as_deref(), leds, &theme, on_action)
             }
             RailPage::AppSettings => {
                 let ent = entity.clone();

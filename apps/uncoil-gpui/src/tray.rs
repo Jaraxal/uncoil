@@ -1,26 +1,25 @@
 //! System tray / menu bar icon using `tray-icon 0.29` (re-exporting `muda` under `tray_icon::menu`),
 //! bridged onto GPUI's foreground executor via `async-channel` so AppKit / Win32 callbacks never deadlock.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Mutex;
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use uncoil_core::color::Rgb;
-use uncoil_core::config::{Config, LightingScene};
+use uncoil_core::config::Config;
 use uncoil_core::effect::{Effect, MeterBackground, MeterOrigin, MeterPalette};
 
 use crate::battery::{BatteryReading, short_name};
 
 pub const OPEN_ID: &str = "open";
 pub const QUIT_ID: &str = "quit";
-pub const SCENE_PREFIX: &str = "scene:";
+pub const LOOK_PREFIX: &str = "look:";
 pub const EFFECT_PREFIX: &str = "effect:";
 pub const BRIGHTNESS_100: &str = "brightness:100";
 pub const BRIGHTNESS_50: &str = "brightness:50";
 pub const BRIGHTNESS_25: &str = "brightness:25";
 pub const BRIGHTNESS_0: &str = "brightness:0";
 pub const BRIGHTNESS_RESTORE: &str = "brightness:restore";
-const FLOAT_EPS: f64 = 1e-4;
 
 pub const EFFECTS: &[(&str, &str)] = &[
     ("wave", "Wave"),
@@ -42,7 +41,7 @@ pub struct TraySignature {
     pub studio_item: bool,
     pub brightness_pct: u8,
     pub restore_pct: Option<u8>,
-    pub pinned_scenes: Vec<(String, String, bool)>,
+    pub looks: Vec<(String, bool)>,
     pub engine_running: bool,
     pub batteries: Vec<(String, String)>,
 }
@@ -125,35 +124,6 @@ pub fn default_effect(kind: &str) -> Option<Effect> {
     }
 }
 
-fn json_approx_eq(a: &serde_json::Value, b: &serde_json::Value) -> bool {
-    use serde_json::Value;
-    match (a, b) {
-        (Value::Number(x), Value::Number(y)) => {
-            matches!((x.as_f64(), y.as_f64()), (Some(xf), Some(yf)) if (xf - yf).abs() <= FLOAT_EPS)
-        }
-        (Value::Array(xs), Value::Array(ys)) => {
-            xs.len() == ys.len() && xs.iter().zip(ys).all(|(x, y)| json_approx_eq(x, y))
-        }
-        (Value::Object(xm), Value::Object(ym)) => {
-            xm.len() == ym.len() && xm.iter().all(|(k, xv)| ym.get(k).is_some_and(|yv| json_approx_eq(xv, yv)))
-        }
-        _ => a == b,
-    }
-}
-
-pub fn scene_matches_config(scene: &LightingScene, config: &Config) -> bool {
-    if (f64::from(scene.brightness.clamp(0.0, 1.0)) - f64::from(config.brightness.clamp(0.0, 1.0))).abs() > FLOAT_EPS {
-        return false;
-    }
-    if (f64::from(scene.saturation.clamp(0.0, 1.0)) - f64::from(config.saturation.clamp(0.0, 1.0))).abs() > FLOAT_EPS {
-        return false;
-    }
-    match (serde_json::to_value(&scene.effect), serde_json::to_value(&config.effect)) {
-        (Ok(a), Ok(b)) => json_approx_eq(&a, &b),
-        _ => false,
-    }
-}
-
 pub fn format_battery_row(reading: &BatteryReading) -> Option<(String, String)> {
     let pct = reading.battery_pct?;
     let name = short_name(&reading.name);
@@ -176,32 +146,18 @@ pub fn snapshot_signature(
     let studio_item = current_effect == "studio" || state.remembered.lock().is_ok_and(|r| r.contains_key("studio"));
     let pct = brightness_pct(config.brightness);
     let restore_pct = if pct == 0 { Some(brightness_pct(state.restore_target()).max(1)) } else { None };
-    let mut seen_ids = HashSet::new();
-    let pinned_scenes = config
-        .scenes
-        .iter()
-        .filter(|s| s.pinned_to_tray && seen_ids.insert(s.id.as_str()))
-        .map(|s| (s.id.clone(), s.name.clone(), scene_matches_config(s, config)))
-        .collect();
+    let looks = config.looks.iter().map(|l| (l.name.clone(), config.shows(l))).collect();
     let batteries = batteries.iter().filter_map(format_battery_row).collect();
-    TraySignature {
-        current_effect,
-        studio_item,
-        brightness_pct: pct,
-        restore_pct,
-        pinned_scenes,
-        engine_running,
-        batteries,
-    }
+    TraySignature { current_effect, studio_item, brightness_pct: pct, restore_pct, looks, engine_running, batteries }
 }
 
 pub fn build_menu(sig: &TraySignature) -> tray_icon::menu::Result<Menu> {
     let menu = Menu::new();
 
-    if !sig.pinned_scenes.is_empty() {
-        for (id, name, active) in &sig.pinned_scenes {
+    if !sig.looks.is_empty() {
+        for (name, active) in &sig.looks {
             let escaped = name.replace('&', "&&");
-            let item = CheckMenuItem::with_id(format!("{SCENE_PREFIX}{id}"), escaped, true, *active, None);
+            let item = CheckMenuItem::with_id(format!("{LOOK_PREFIX}{name}"), escaped, true, *active, None);
             menu.append(&item)?;
         }
         menu.append(&PredefinedMenuItem::separator())?;
@@ -369,6 +325,7 @@ pub fn apply_menu(tray: &TrayIcon, state: &TrayState, sig: TraySignature, force:
 #[cfg(test)]
 mod tests {
     use super::*;
+    use uncoil_core::look::Look;
 
     #[test]
     fn every_menu_effect_has_a_default_and_round_trips_its_kind() {
@@ -405,24 +362,23 @@ mod tests {
     }
 
     #[test]
-    fn scene_matches_config_tolerates_f32_rounding_and_detects_diffs() {
+    fn looks_match_config_via_core_shows() {
         let config = Config {
             effect: default_effect("static").unwrap(),
             brightness: 0.75,
             saturation: 0.9,
             ..Config::default()
         };
-        let matching = LightingScene {
-            id: "s1".into(),
+        let matching = Look {
             name: "Warm".into(),
             effect: default_effect("static").unwrap(),
-            brightness: 0.75005,
-            saturation: 0.89995,
-            pinned_to_tray: true,
+            brightness: 0.75,
+            saturation: 0.9,
+            programs: Vec::new(),
         };
-        assert!(scene_matches_config(&matching, &config));
-        assert!(!scene_matches_config(&LightingScene { brightness: 0.5, ..matching.clone() }, &config));
-        assert!(!scene_matches_config(&LightingScene { effect: default_effect("off").unwrap(), ..matching }, &config));
+        assert!(config.shows(&matching));
+        assert!(!config.shows(&Look { brightness: 0.5, ..matching.clone() }));
+        assert!(!config.shows(&Look { effect: default_effect("off").unwrap(), ..matching }));
     }
 
     #[test]
@@ -446,13 +402,12 @@ mod tests {
         let config = Config {
             effect: Effect::Studio { layers: vec![] },
             brightness: 0.0,
-            scenes: vec![LightingScene {
-                id: "s1".into(),
+            looks: vec![Look {
                 name: "Chill & Read".into(),
                 effect: Effect::Off,
                 brightness: 0.0,
                 saturation: 1.0,
-                pinned_to_tray: true,
+                programs: Vec::new(),
             }],
             ..Config::default()
         };
@@ -461,7 +416,7 @@ mod tests {
         assert!(sig.studio_item);
         assert_eq!(sig.brightness_pct, 0);
         assert_eq!(sig.restore_pct, Some(65));
-        assert_eq!(sig.pinned_scenes, vec![("s1".into(), "Chill & Read".into(), false)]);
+        assert_eq!(sig.looks, vec![("Chill & Read".into(), false)]);
         assert!(state.needs_refresh(&sig));
         state.set_shown(sig.clone());
         assert!(!state.needs_refresh(&sig));

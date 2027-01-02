@@ -3,6 +3,7 @@
 
 use gpui::{FontWeight, ParentElement, Styled, Window, div, prelude::*, px};
 use std::rc::Rc;
+use uncoil_core::build_info;
 use uncoil_core::config::Status;
 
 use crate::components::primitives::{
@@ -67,8 +68,19 @@ pub fn render_engine_view(
         .map(|s| format!("{:.1} MB", s.memory_bytes as f64 / 1_048_576.0))
         .unwrap_or_else(|| "—".into());
     let cpu_txt = status.map(|s| format!("{:.1}% of one core", s.cpu_percent)).unwrap_or_else(|| "—".into());
-    let ver_txt = status.map(|s| s.version.clone()).unwrap_or_else(|| "—".into());
-    let version_matches = status.map(|s| s.version == env!("CARGO_PKG_VERSION"));
+    let app_build = build_info::build_option();
+    let app_ver = build_info::full_version();
+    let eng_ver = status
+        .map(|s| {
+            if s.build.as_deref().is_some_and(|b| !b.trim().is_empty()) {
+                build_info::version_with_build(&s.version, s.build.as_deref())
+            } else {
+                format!("{} (no build info)", s.version)
+            }
+        })
+        .unwrap_or_else(|| "—".into());
+    let version_matches =
+        status.map(|s| build_info::matches(&s.version, s.build.as_deref(), build_info::VERSION, app_build.as_deref()));
 
     let a_ctl = on_action.clone();
     let a_retry = on_action.clone();
@@ -78,8 +90,7 @@ pub fn render_engine_view(
     let a_copy = on_action;
 
     let diag = format!(
-        "App version: {}\nEngine status: {engine_label}\nEngine version: {ver_txt}\nPipe: {pipe_label}\nMemory: {mem_txt}\nCPU: {cpu_txt}\nDevices: {}",
-        env!("CARGO_PKG_VERSION"),
+        "App version: {app_ver}\nEngine status: {engine_label}\nEngine version: {eng_ver}\nPipe: {pipe_label}\nMemory: {mem_txt}\nCPU: {cpu_txt}\nDevices: {}",
         status.map(|s| s.devices.len()).unwrap_or(0)
     );
     let diag_copy = diag.clone();
@@ -109,13 +120,13 @@ pub fn render_engine_view(
                                 .child(div().font_weight(FontWeight::MEDIUM).text_color(theme.ink).child(engine_label)),
                         ),
                 )
-                .child(kv_row("App version", env!("CARGO_PKG_VERSION").into(), theme))
+                .child(kv_row("App version", app_ver, theme))
                 .child(kv_row(
                     "Engine version",
                     match version_matches {
-                        Some(true) => format!("{ver_txt} (matches app)"),
-                        Some(false) => format!("{ver_txt} (version mismatch)"),
-                        None => ver_txt,
+                        Some(true) => format!("{eng_ver} (matches app)"),
+                        Some(false) => format!("{eng_ver} (build differs — update or restart)"),
+                        None => eng_ver,
                     },
                     theme,
                 ))

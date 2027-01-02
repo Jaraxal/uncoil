@@ -189,8 +189,8 @@ fn handle_tray_menu_id(id: &str, cx: &mut App) {
             apply_tray_brightness(target, cx);
         }
         other => {
-            if let Some(scene_id) = other.strip_prefix(tray::SCENE_PREFIX) {
-                apply_tray_scene(scene_id, cx);
+            if let Some(look_name) = other.strip_prefix(tray::LOOK_PREFIX) {
+                apply_tray_look(look_name, cx);
             } else if let Some(kind) = other.strip_prefix(tray::EFFECT_PREFIX) {
                 apply_tray_effect(kind, cx);
             }
@@ -213,18 +213,18 @@ fn apply_tray_effect(kind: &str, cx: &mut App) {
     sync_tray_menu(cx, true);
 }
 
-fn apply_tray_scene(scene_id: &str, cx: &mut App) {
+fn apply_tray_look(look_name: &str, cx: &mut App) {
     let tray_state = cx.global::<RuntimeState>().tray_state.clone();
     let mut store = ConfigStore::default_path();
     if store.load().is_ok()
-        && let Some(scene) = store.config.scenes.iter().find(|s| s.id == scene_id).cloned()
-        && !tray::scene_matches_config(&scene, &store.config)
+        && let Some(look) = store.config.looks.iter().find(|l| l.name == look_name).cloned()
+        && !store.config.shows(&look)
     {
         tray_state.remember(&store.config.effect);
         tray_state.remember_brightness(store.config.brightness);
-        store.config.effect = scene.effect;
-        store.config.brightness = scene.brightness.clamp(0.0, 1.0);
-        store.config.saturation = scene.saturation.clamp(0.0, 1.0);
+        store.config.effect = look.effect;
+        store.config.brightness = look.brightness.clamp(0.0, 1.0);
+        store.config.saturation = look.saturation.clamp(0.0, 1.0);
         if store.save_now(false).is_ok() {
             reload_open_window_config(cx);
         }

@@ -3,18 +3,22 @@
 //! (never guessing profile 1 when multiple exist and active is unknown), gates experimental
 //! devices behind `CheckNotice`, and sends `write: true` ONLY on explicit `Confirm save`.
 
-use gpui::{FocusHandle, FontWeight, ParentElement, Role, Styled, Window, div, prelude::*, px};
+use gpui::{
+    FocusHandle, FontWeight, KeyDownEvent, KeyUpEvent, ParentElement, Role, Styled, Window, div, prelude::*, px,
+};
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 use uncoil_core::device::Kind;
 use uncoil_core::features::Feature;
 use uncoil_core::features::keymap::{Function, Layer};
 use uncoil_core::features::profile::ProfileInfo;
-use uncoil_core::ipc::{Capabilities, KeyMapping};
+use uncoil_core::ipc::{Capabilities, KeyMapping, MacroInfo};
 use uncoil_core::layout::PlacedDevice;
 
 use crate::art::catalog::{
-    action_name_for_spec, build_action_options, friendly_key_name, gel_for_spec, short_label_for_spec,
+    action_name_with_macros, build_action_options, capture_gpui_keystroke, format_key_spec, format_macro_spec,
+    friendly_key_name, gel_for_spec, modifiers_catalog, parse_key_mods_and_usage, parse_macro_spec,
+    short_label_for_spec,
 };
 use crate::art::mice::mouse_art;
 use crate::battery::short_name;
@@ -49,9 +53,16 @@ pub struct KeysViewState {
     pub layer: Layer,
     pub normal_map: HashMap<String, KeyMapping>,
     pub fn_map: HashMap<String, KeyMapping>,
+    pub macros: Vec<MacroInfo>,
     pub selected_key: Option<String>,
     pub focused_key: Option<String>,
     pub search: String,
+    pub draft_mods: Vec<String>,
+    pub draft_usage: Option<String>,
+    pub capturing: bool,
+    pub capture_error: Option<String>,
+    pub macro_mode: u8,
+    pub macro_times: u8,
     pub staged: BTreeMap<String, PendingKeyEdit>,
     pub drawer: WriteReviewDrawerState,
     pub results: Option<Vec<StagedWriteOutcome>>,
@@ -72,9 +83,16 @@ impl KeysViewState {
             layer: Layer::Normal,
             normal_map: HashMap::new(),
             fn_map: HashMap::new(),
+            macros: Vec::new(),
             selected_key: None,
             focused_key: None,
             search: String::new(),
+            draft_mods: Vec::new(),
+            draft_usage: None,
+            capturing: false,
+            capture_error: None,
+            macro_mode: 3,
+            macro_times: 1,
             staged: BTreeMap::new(),
             drawer: WriteReviewDrawerState::default(),
             results: None,
@@ -82,6 +100,37 @@ impl KeysViewState {
             checking: false,
             saving: false,
             error: None,
+        }
+    }
+
+    pub fn disarm_capture(&mut self) {
+        self.capturing = false;
+        self.capture_error = None;
+    }
+
+    pub fn sync_draft_for_selected(&mut self) {
+        let Some(sel) = self.selected_key.clone() else {
+            self.draft_mods.clear();
+            self.draft_usage = None;
+            return;
+        };
+        let spec = self
+            .staged
+            .get(&sel)
+            .map(|e| e.after_spec.clone())
+            .or_else(|| self.active_map().get(&sel).map(|m| m.function.to_string()));
+        if let Some(sp) = spec {
+            if let Some((mods, usage)) = parse_key_mods_and_usage(&sp) {
+                self.draft_mods = mods;
+                self.draft_usage = usage;
+            } else {
+                self.draft_mods.clear();
+                self.draft_usage = None;
+            }
+            if let Some((_, mode, times)) = parse_macro_spec(&sp) {
+                self.macro_mode = mode;
+                self.macro_times = times;
+            }
         }
     }
 
@@ -124,6 +173,9 @@ impl KeysViewState {
     pub fn sync_drawer(&mut self, connected: bool) {
         let locked = feature_locked(self.caps.as_ref(), Feature::Keymap);
         let disabled = !connected || locked || self.selected_profile.is_none();
+        if disabled || self.saving {
+            self.disarm_capture();
+        }
         let snap = self.snapshot_key(connected);
         self.drawer.sync(disabled, self.saving, self.staged.is_empty(), &snap);
     }
@@ -154,6 +206,12 @@ pub enum KeysAction {
     SelectKey(String),
     FocusKey(String),
     SearchKey(String),
+    ToggleModifier { key_name: String, mod_spec: String },
+    ToggleCapture,
+    CancelCapture,
+    CaptureKeyDown { key_name: String, keystroke: gpui::Keystroke },
+    CaptureKeyUp { key_name: String, keystroke: gpui::Keystroke },
+    SetMacroMode { key_name: String, macro_id: u16, mode: u8, times: u8 },
     StageSet { key_name: String, spec: String, label: String },
     StageReset { key_name: String },
     RemoveStaged(String),
@@ -166,6 +224,26 @@ pub enum KeysAction {
     Reload,
 }
 
+fn is_normal_remapped(spec: &str) -> bool {
+    let head = spec.split_whitespace().next().unwrap_or_default().to_ascii_lowercase();
+    matches!(
+        head.as_str(),
+        "razer"
+            | "media"
+            | "macro"
+            | "play-macro"
+            | "hold-macro"
+            | "toggle-macro"
+            | "step-macro"
+            | "off"
+            | "power"
+            | "profile"
+            | "dpi"
+            | "lighting"
+            | "shortcut"
+    )
+}
+
 pub type KeysHandler = Rc<dyn Fn(KeysAction, &mut Window, &mut gpui::App)>;
 
 #[allow(clippy::too_many_arguments)]
@@ -176,6 +254,7 @@ pub fn render_keys_view(
     placed: Option<&PlacedDevice>,
     connected: bool,
     search_focus: &FocusHandle,
+    capture_focus: &FocusHandle,
     review_focus: &FocusHandle,
     viewport_w: f32,
     theme: &SwatchTheme,
@@ -306,20 +385,19 @@ pub fn render_keys_view(
             let Some(m) = km else {
                 cap_infos.insert(
                     s.name.clone(),
-                    CapInfo { sub: None, gel: None, changed: false, fixed: true, label: s.name.clone() },
+                    CapInfo { sub: None, gel: None, changed: false, tone: None, fixed: true, label: s.name.clone() },
                 );
                 continue;
             };
             let staged_edit = state.staged.get(&m.name);
             let spec = staged_edit.map(|e| e.after_spec.clone()).unwrap_or_else(|| m.function.to_string());
-            let base_fn = match state.layer {
-                Layer::Hypershift => state.normal_map.get(&m.name).map(|n| n.function.to_string()),
-                Layer::Normal => m.default_function.as_ref().map(ToString::to_string),
+            let differs_from_base = match state.layer {
+                Layer::Hypershift => state.normal_map.get(&m.name).is_some_and(|n| n.function.to_string() != spec),
+                Layer::Normal => is_normal_remapped(&spec),
             };
-            let differs_from_base = base_fn.as_deref().is_some_and(|b| b != spec);
-            let user_edited = staged_edit.is_some() || m.has_original;
+            let user_edited = staged_edit.is_some();
             let gel = gel_for_spec(&spec, differs_from_base || user_edited, &state.device_id);
-            let action_txt = action_name_for_spec(&spec, &m.description, &state.device_id);
+            let action_txt = action_name_with_macros(&spec, &m.description, &state.device_id, &state.macros);
             let sub = if differs_from_base || user_edited {
                 Some(short_label_for_spec(&spec, &state.device_id))
             } else {
@@ -338,6 +416,7 @@ pub fn render_keys_view(
                     sub,
                     gel,
                     changed: user_edited,
+                    tone: None,
                     fixed,
                     label: format!("{}: {}", friendly_key_name(&m.name), action_txt),
                 },
@@ -349,10 +428,10 @@ pub fn render_keys_view(
         for m in keys_sorted {
             let staged_edit = state.staged.get(&m.name);
             let spec = staged_edit.map(|e| e.after_spec.clone()).unwrap_or_else(|| m.function.to_string());
-            let differs = m.default_function.as_ref().is_some_and(|d| d.to_string() != spec);
-            let user_edited = staged_edit.is_some() || m.has_original;
+            let differs = is_normal_remapped(&spec);
+            let user_edited = staged_edit.is_some();
             let gel = gel_for_spec(&spec, differs || user_edited, &state.device_id);
-            let action_txt = action_name_for_spec(&spec, &m.description, &state.device_id);
+            let action_txt = action_name_with_macros(&spec, &m.description, &state.device_id, &state.macros);
             mouse_regions.push(MouseButtonRegion {
                 name: m.name.clone(),
                 label: format!("{} · {}", m.name, action_txt),
@@ -502,19 +581,142 @@ pub fn render_keys_view(
 
     if let Some(m) = selected_mapping {
         let cur_spec = m.function.to_string();
-        let cur_label = action_name_for_spec(&cur_spec, &m.description, &state.device_id);
+        let effective_spec =
+            state.staged.get(&m.name).map(|e| e.after_spec.clone()).unwrap_or_else(|| cur_spec.clone());
+        let cur_label = action_name_with_macros(&cur_spec, &m.description, &state.device_id, &state.macros);
         let staged_label = state.staged.get(&m.name).map(|e| e.after_desc.clone());
         let features = state.caps.as_ref().map(|c| c.features.as_slice()).unwrap_or(&[]);
-        let options = build_action_options(features, is_mouse);
+        let options = build_action_options(features, is_mouse, &state.macros);
         let q = state.search.trim().to_ascii_lowercase();
         let filtered: Vec<_> =
-            options.into_iter().filter(|o| q.is_empty() || o.search_text.contains(&q)).take(40).collect();
+            options.into_iter().filter(|o| q.is_empty() || o.search_text.contains(&q)).take(48).collect();
 
         let search_buf = state.search.clone();
         let a_search = on_action.clone();
         let a_reset = on_action.clone();
+        let a_cap_tog = on_action.clone();
+        let a_cap_can = on_action.clone();
+        let a_cap_down = on_action.clone();
+        let a_cap_up = on_action.clone();
         let reset_name = m.name.clone();
+        let cap_kname = m.name.clone();
+        let cap_up_kname = m.name.clone();
+        let mods_catalog = modifiers_catalog();
 
+        // 8-modifier toggle grid (Left row + Right row) matching PR #75
+        let mut left_mods_row = div().flex().flex_wrap().gap(px(4.0));
+        let mut right_mods_row = div().flex().flex_wrap().gap(px(4.0));
+        for (mi, mm) in mods_catalog.iter().enumerate() {
+            let active = state.draft_mods.iter().any(|x| x == mm.spec);
+            let a_mod = on_action.clone();
+            let kname = m.name.clone();
+            let mod_spec = mm.spec.to_string();
+            let btn = quiet_button(("key-mod", mi), mm.label, disabled || state.saving, theme)
+                .h(px(26.0))
+                .px(px(7.0))
+                .when(active, |s| s.border_color(theme.select).bg(theme.surface_2))
+                .on_click(move |_, w, cx| {
+                    a_mod(KeysAction::ToggleModifier { key_name: kname.clone(), mod_spec: mod_spec.clone() }, w, cx);
+                });
+            if mm.side == "left" {
+                left_mods_row = left_mods_row.child(btn);
+            } else {
+                right_mods_row = right_mods_row.child(btn);
+            }
+        }
+
+        // Macro playback mode selector when editing a macro binding
+        let macro_panel = parse_macro_spec(&effective_spec).map(|(mid, mode, times)| {
+            let a_mm = on_action.clone();
+            let a_dec = on_action.clone();
+            let a_inc = on_action.clone();
+            let kn_mm = m.name.clone();
+            let kn_dec = m.name.clone();
+            let kn_inc = m.name.clone();
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .p(px(8.0))
+                .rounded(px(RADIUS_MD))
+                .bg(theme.raised)
+                .border_1()
+                .border_color(theme.seam)
+                .child(field_label("Macro playback", theme))
+                .child(segmented_control(
+                    "keys-macro-mode",
+                    "Macro playback mode",
+                    &[(3u8, "Repeat"), (4u8, "Hold"), (5u8, "Toggle"), (15u8, "Step")],
+                    mode,
+                    theme,
+                    move |next_mode, w, cx| {
+                        a_mm(
+                            KeysAction::SetMacroMode { key_name: kn_mm.clone(), macro_id: mid, mode: next_mode, times },
+                            w,
+                            cx,
+                        );
+                    },
+                ))
+                .when(mode == 3, |s| {
+                    s.child(
+                        div().flex().items_center().justify_between().child(field_label("Times", theme)).child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .child(
+                                    quiet_button("macro-times-dec", "−", times <= 1 || disabled, theme)
+                                        .w(px(24.0))
+                                        .h(px(24.0))
+                                        .px(px(0.0))
+                                        .on_click(move |_, w, cx| {
+                                            a_dec(
+                                                KeysAction::SetMacroMode {
+                                                    key_name: kn_dec.clone(),
+                                                    macro_id: mid,
+                                                    mode: 3,
+                                                    times: times.saturating_sub(1).max(1),
+                                                },
+                                                w,
+                                                cx,
+                                            );
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .min_w(px(24.0))
+                                        .flex()
+                                        .justify_center()
+                                        .text_size(px(12.5))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(theme.ink)
+                                        .child(times.to_string()),
+                                )
+                                .child(
+                                    quiet_button("macro-times-inc", "+", times == u8::MAX || disabled, theme)
+                                        .w(px(24.0))
+                                        .h(px(24.0))
+                                        .px(px(0.0))
+                                        .on_click(move |_, w, cx| {
+                                            a_inc(
+                                                KeysAction::SetMacroMode {
+                                                    key_name: kn_inc.clone(),
+                                                    macro_id: mid,
+                                                    mode: 3,
+                                                    times: times.saturating_add(1),
+                                                },
+                                                w,
+                                                cx,
+                                            );
+                                        }),
+                                ),
+                        ),
+                    )
+                })
+        });
+
+        let capturing = state.capturing;
+        let select = theme.select;
         panel = panel
             .child(section_title(friendly_key_name(&m.name), theme))
             .child(field_label(format!("On device: {cur_label}"), theme))
@@ -527,6 +729,76 @@ pub fn render_keys_view(
                         .child(format!("Staged: {sl}")),
                 )
             })
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .child(field_label("Modifiers", theme))
+                    .child(left_mods_row)
+                    .child(right_mods_row),
+            )
+            .child(
+                div().flex().items_center().gap(px(6.0)).child(
+                    quiet_button(
+                        "keys-capture-btn",
+                        if capturing { "Cancel capture" } else { "Press a shortcut" },
+                        disabled || state.saving,
+                        theme,
+                    )
+                    .h(px(28.0))
+                    .px(px(10.0))
+                    .when(capturing, |s| s.border_color(theme.select).bg(theme.surface_2))
+                    .on_click(move |_, w, cx| a_cap_tog(KeysAction::ToggleCapture, w, cx)),
+                ),
+            )
+            .when(capturing, |s| {
+                s.child(
+                    div()
+                        .id("keys-capture-box")
+                        .role(Role::Group)
+                        .aria_label("Press a shortcut to stage it")
+                        .track_focus(capture_focus)
+                        .p(px(10.0))
+                        .rounded(px(RADIUS_MD))
+                        .border_2()
+                        .border_color(select)
+                        .bg(theme.raised)
+                        .text_size(px(12.0))
+                        .text_color(theme.ink)
+                        .on_key_down(move |ev: &KeyDownEvent, w, cx| {
+                            cx.stop_propagation();
+                            if ev.keystroke.key == "escape" && !ev.keystroke.modifiers.modified() {
+                                a_cap_can(KeysAction::CancelCapture, w, cx);
+                            } else {
+                                a_cap_down(
+                                    KeysAction::CaptureKeyDown {
+                                        key_name: cap_kname.clone(),
+                                        keystroke: ev.keystroke.clone(),
+                                    },
+                                    w,
+                                    cx,
+                                );
+                            }
+                        })
+                        .on_key_up(move |ev: &KeyUpEvent, w, cx| {
+                            if ev.keystroke.key.eq_ignore_ascii_case("printscreen") {
+                                cx.stop_propagation();
+                                a_cap_up(
+                                    KeysAction::CaptureKeyUp {
+                                        key_name: cap_up_kname.clone(),
+                                        keystroke: ev.keystroke.clone(),
+                                    },
+                                    w,
+                                    cx,
+                                );
+                            }
+                        })
+                        .child("Press any shortcut now. Esc cancels. Window-local only."),
+                )
+            })
+            .when_some(state.capture_error.clone(), |s, err| s.child(outcome_line(err, true, theme)))
+            .when_some(macro_panel, |s, mp| s.child(mp))
             .child(text_input_box(
                 "keys-search",
                 "Search actions",
@@ -614,5 +886,6 @@ pub fn render_keys_view(
     }
 
     let _ = Function::Off;
+    let _ = (capture_gpui_keystroke, format_key_spec, format_macro_spec);
     content
 }

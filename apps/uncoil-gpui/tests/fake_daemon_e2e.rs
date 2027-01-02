@@ -6,8 +6,9 @@ use std::process::{Child, Command as ProcCommand, Stdio};
 use std::time::{Duration, Instant};
 use uncoil_core::features::keymap::{Function, Layer};
 use uncoil_core::ipc::{
-    self, Capabilities, CapabilitiesArgs, Command, DeviceInfo, FeatureCheck, KeyMapping, KeySetArgs, LayerArgs,
-    WriteResult,
+    self, ActuationDump, ActuationDumpArgs, ActuationSetArgs, ActuationWriteResult, Capabilities, CapabilitiesArgs,
+    Command, DeviceInfo, FeatureCheck, KeyMapping, KeySetArgs, LayerArgs, MacroArgs, MacroCreateArgs, MacroDeleteArgs,
+    MacroEntry, MacroList, WriteResult,
 };
 use uncoil_gpui::daemon::DaemonClient;
 
@@ -169,4 +170,94 @@ fn fake_daemon_round_trips_safety_gates_and_verified_writes() {
         .expect("deathadder write after check passed");
     assert!(exp_written.verified);
     assert_eq!(exp_written.after.function, Function::parse_spec("button 5").unwrap());
+
+    // 9. Actuation on Huntsman V3 Pro LP TKL 8KHz (max_tenths = 27)
+    let dump: ActuationDump = client
+        .call_blocking(Some("huntsman"), &Command::ActuationDump(ActuationDumpArgs { profile: Some(1) }))
+        .expect("huntsman actuation.dump");
+    assert!(!dump.keys.is_empty(), "huntsman should expose actuation keys");
+
+    let refused_act = client
+        .call_blocking::<ActuationWriteResult>(
+            Some("huntsman"),
+            &Command::ActuationSet(ActuationSetArgs {
+                profile: 1,
+                all: false,
+                keys: vec!["W".into()],
+                tenths: 15,
+                write: false,
+            }),
+        )
+        .unwrap_err();
+    assert!(!refused_act.unreachable);
+    assert!(refused_act.message.contains("write=true"), "unexpected refusal: {}", refused_act.message);
+
+    let act_checks: Vec<FeatureCheck> =
+        client.call_blocking(Some("huntsman"), &Command::CheckRun).expect("huntsman check.run");
+    assert!(
+        act_checks.iter().filter(|c| c.state != ipc::CheckState::NotNeeded).all(|c| c.state == ipc::CheckState::Passed),
+        "expected huntsman checks to pass: {act_checks:?}"
+    );
+
+    let act_written: ActuationWriteResult = client
+        .call_blocking(
+            Some("huntsman"),
+            &Command::ActuationSet(ActuationSetArgs {
+                profile: 1,
+                all: false,
+                keys: vec!["W".into()],
+                tenths: 15,
+                write: true,
+            }),
+        )
+        .expect("huntsman actuation.set tenths=15");
+    assert!(act_written.verified, "actuation read-back should verify");
+    assert!(act_written.after.iter().any(|k| k.name == "W" && k.press_tenths == 15));
+
+    let over_max = client
+        .call_blocking::<ActuationWriteResult>(
+            Some("huntsman"),
+            &Command::ActuationSet(ActuationSetArgs {
+                profile: 1,
+                all: false,
+                keys: vec!["W".into()],
+                tenths: 30,
+                write: true,
+            }),
+        )
+        .unwrap_err();
+    assert!(!over_max.unreachable);
+
+    // 10. Macros on Basilisk V3 Pro (verified macros)
+    let list: MacroList = client.call_blocking(Some("basilisk"), &Command::MacroList).expect("basilisk macro.list");
+    assert!(list.macros.iter().any(|m| m.name == "Copy"), "fake basilisk starts with Copy macro");
+
+    let refused_macro = client
+        .call_blocking::<WriteResult<Option<MacroEntry>>>(
+            Some("basilisk"),
+            &Command::MacroCreate(MacroCreateArgs { name: "Paste".into(), steps: "tap LCTRL+V".into(), write: false }),
+        )
+        .unwrap_err();
+    assert!(!refused_macro.unreachable);
+    assert!(refused_macro.message.contains("write=true"), "unexpected refusal: {}", refused_macro.message);
+
+    let created: WriteResult<Option<MacroEntry>> = client
+        .call_blocking(
+            Some("basilisk"),
+            &Command::MacroCreate(MacroCreateArgs { name: "Paste".into(), steps: "tap LCTRL+V".into(), write: true }),
+        )
+        .expect("basilisk macro.create");
+    assert!(created.verified, "macro.create read-back should verify");
+    let created_id = created.after.expect("created macro entry").id;
+
+    let fetched: MacroEntry = client
+        .call_blocking(Some("basilisk"), &Command::MacroGet(MacroArgs { id: created_id }))
+        .expect("basilisk macro.get");
+    assert_eq!(fetched.name, "Paste");
+    assert_eq!(fetched.steps.as_deref(), Some("tap LCTRL+V"));
+
+    let deleted: WriteResult<Option<MacroEntry>> = client
+        .call_blocking(Some("basilisk"), &Command::MacroDelete(MacroDeleteArgs { id: created_id, write: true }))
+        .expect("basilisk macro.delete");
+    assert!(deleted.verified, "macro.delete read-back should verify");
 }

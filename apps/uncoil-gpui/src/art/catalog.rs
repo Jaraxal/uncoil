@@ -8,7 +8,7 @@ use uncoil_core::device::Kind;
 use uncoil_core::effect::{Effect, Mask, StudioLayer};
 use uncoil_core::features::Feature;
 use uncoil_core::features::dial::DialMode;
-use uncoil_core::ipc::CheckState;
+use uncoil_core::ipc::{CheckState, MacroInfo};
 use uncoil_core::layout::PlacedDevice;
 
 use crate::theme::GelKind;
@@ -97,6 +97,7 @@ pub fn feature_name(f: Feature) -> &'static str {
         Feature::Power => "Battery and sleep",
         Feature::Scroll => "Scroll wheel",
         Feature::Actuation => "Actuation point",
+        Feature::Macros => "Macros",
     }
 }
 
@@ -127,6 +128,7 @@ pub fn check_reads(f: Feature, kind: Kind) -> &'static str {
         Feature::Oled => "the screen settings",
         Feature::Actuation => "the actuation points of P, A and Esc",
         Feature::Lighting | Feature::HwEffects => "the lighting layout the device reports",
+        Feature::Macros => "the list of macros stored on the device",
     }
 }
 
@@ -321,7 +323,7 @@ pub fn short_label_for_spec(spec: &str, device_id: &str) -> String {
         "profile" => "Prof".into(),
         "shortcut" => "Scroll".into(),
         "media" => "Media".into(),
-        "macro" => "Macro".into(),
+        "macro" | "play-macro" | "hold-macro" | "toggle-macro" | "step-macro" => "Macro".into(),
         "lighting" => "Light".into(),
         "power" => "Power".into(),
         "key" => {
@@ -371,6 +373,10 @@ pub fn short_label_for_spec(spec: &str, device_id: &str) -> String {
 }
 
 pub fn action_name_for_spec(spec: &str, description: &str, device_id: &str) -> String {
+    action_name_with_macros(spec, description, device_id, &[])
+}
+
+pub fn action_name_with_macros(spec: &str, description: &str, device_id: &str, macros: &[MacroInfo]) -> String {
     let norm = spec.split_whitespace().collect::<Vec<_>>().join(" ").to_ascii_lowercase();
     match norm.as_str() {
         "dpi 6" => return "Next DPI stage".into(),
@@ -379,6 +385,25 @@ pub fn action_name_for_spec(spec: &str, description: &str, device_id: &str) -> S
         "shortcut 1" => return "Scroll wheel mode".into(),
         "off" => return "Does nothing".into(),
         _ => {}
+    }
+    if let Ok(uncoil_core::features::keymap::Function::Macro { function, data }) =
+        uncoil_core::features::keymap::Function::parse_spec(spec)
+    {
+        let id = (data.len() >= 2).then(|| u16::from_be_bytes([data[0], data[1]]));
+        let name = id
+            .and_then(|mid| macros.iter().find(|m| m.id == mid))
+            .map(|m| if m.name.trim().is_empty() { format!("Macro {}", m.id) } else { format!("“{}”", m.name) });
+        let target = name.unwrap_or_else(|| id.map(|mid| format!("macro {mid}")).unwrap_or_else(|| "macro".into()));
+        return match function {
+            3 => match data.get(2) {
+                None | Some(0 | 1) => format!("Plays {target}"),
+                Some(n) => format!("Plays {target}, {n} times"),
+            },
+            4 => format!("Plays {target} while held"),
+            5 => format!("Plays {target} until pressed again"),
+            15 => format!("Plays {target}, one key per press"),
+            _ => format!("Plays {target}"),
+        };
     }
     let mut parts = spec.split_whitespace();
     let head = parts.next().unwrap_or_default().to_ascii_lowercase();
@@ -409,6 +434,224 @@ pub fn action_name_for_spec(spec: &str, description: &str, device_id: &str) -> S
     }
 }
 
+/// Modifier metadata in canonical `keymap.rs` bit order (PR #75 parity).
+#[derive(Debug, Clone, Copy)]
+pub struct ModifierMeta {
+    pub spec: &'static str,
+    pub side: &'static str,
+    pub label: &'static str,
+    pub full_label: &'static str,
+    pub aliases: &'static str,
+}
+
+pub fn modifiers_catalog() -> [ModifierMeta; 8] {
+    let is_mac = cfg!(target_os = "macos");
+    [
+        ModifierMeta {
+            spec: "lctrl",
+            side: "left",
+            label: "L Ctrl",
+            full_label: "Left Control",
+            aliases: "ctrl control lctrl left ctrl",
+        },
+        ModifierMeta {
+            spec: "lshift",
+            side: "left",
+            label: "L Shift",
+            full_label: "Left Shift",
+            aliases: "shift lshift left shift",
+        },
+        ModifierMeta {
+            spec: "lalt",
+            side: "left",
+            label: if is_mac { "L Opt" } else { "L Alt" },
+            full_label: if is_mac { "Left Alt (⌥ Option)" } else { "Left Alt" },
+            aliases: "alt opt option lalt left alt left opt left option",
+        },
+        ModifierMeta {
+            spec: "lwin",
+            side: "left",
+            label: if is_mac { "L Cmd" } else { "L Win" },
+            full_label: if is_mac { "Left Windows (⌘ Command)" } else { "Left Windows" },
+            aliases: "win windows cmd command meta super lwin left win left cmd left command",
+        },
+        ModifierMeta {
+            spec: "rctrl",
+            side: "right",
+            label: "R Ctrl",
+            full_label: "Right Control",
+            aliases: "ctrl control rctrl right ctrl",
+        },
+        ModifierMeta {
+            spec: "rshift",
+            side: "right",
+            label: "R Shift",
+            full_label: "Right Shift",
+            aliases: "shift rshift right shift",
+        },
+        ModifierMeta {
+            spec: "ralt",
+            side: "right",
+            label: if is_mac { "R Opt" } else { "R Alt" },
+            full_label: if is_mac { "Right Alt (⌥ Option)" } else { "Right Alt" },
+            aliases: "alt altgr opt option ralt right alt right opt right option",
+        },
+        ModifierMeta {
+            spec: "rwin",
+            side: "right",
+            label: if is_mac { "R Cmd" } else { "R Win" },
+            full_label: if is_mac { "Right Windows (⌘ Command)" } else { "Right Windows" },
+            aliases: "win windows cmd command meta super rwin right win right cmd right command",
+        },
+    ]
+}
+
+const MOD_ORDER: &[&str] = &["lctrl", "lshift", "lalt", "lwin", "rctrl", "rshift", "ralt", "rwin"];
+
+/// Sort and deduplicate modifier specs in canonical bit order matching `keymap.rs`.
+pub fn order_modifiers(mods: &[&str]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for &m in MOD_ORDER {
+        if mods.iter().any(|x| x.eq_ignore_ascii_case(m)) {
+            out.push(m.to_string());
+        }
+    }
+    out
+}
+
+/// Format a canonical `key` spec: standalone `key +<mod>` or chord `key +<mod> <USAGE>` (no empty mod+NONE).
+pub fn format_key_spec(mods: &[String], usage: Option<&str>) -> Option<String> {
+    let mod_refs: Vec<&str> = mods.iter().map(String::as_str).collect();
+    let ordered = order_modifiers(&mod_refs);
+    let clean_usage = usage.map(str::trim).filter(|u| !u.is_empty() && !u.eq_ignore_ascii_case("NONE"));
+    match (ordered.is_empty(), clean_usage) {
+        (true, None) => None,
+        (true, Some(u)) => Some(format!("key {}", u.to_ascii_uppercase())),
+        (false, None) => Some(format!("key {}", ordered.iter().map(|m| format!("+{m}")).collect::<Vec<_>>().join(" "))),
+        (false, Some(u)) => Some(format!(
+            "key {} {}",
+            ordered.iter().map(|m| format!("+{m}")).collect::<Vec<_>>().join(" "),
+            u.to_ascii_uppercase()
+        )),
+    }
+}
+
+/// Parse a `key ...` spec into `(ordered_mods, optional_usage)`.
+pub fn parse_key_mods_and_usage(spec: &str) -> Option<(Vec<String>, Option<String>)> {
+    let mut parts = spec.split_whitespace();
+    if !parts.next()?.eq_ignore_ascii_case("key") {
+        return None;
+    }
+    let mut mods: Vec<&str> = Vec::new();
+    let mut usage: Option<String> = None;
+    for tok in parts {
+        if let Some(m) = tok.strip_prefix('+') {
+            mods.push(m);
+        } else if !tok.eq_ignore_ascii_case("NONE") {
+            usage = Some(tok.to_ascii_uppercase());
+        }
+    }
+    Some((order_modifiers(&mods), usage))
+}
+
+/// Format a canonical macro spec from `(mode, macro_id, times)`.
+pub fn format_macro_spec(mode: u8, id: u16, times: u8) -> String {
+    match mode {
+        4 => format!("hold-macro {id}"),
+        5 => format!("toggle-macro {id}"),
+        15 => format!("step-macro {id}"),
+        _ => format!("play-macro {id} {}", times.max(1)),
+    }
+}
+
+/// Parse a macro spec (`macro ...` or `play-macro`/`hold-macro`/`toggle-macro`/`step-macro`) into `(id, mode, times)`.
+pub fn parse_macro_spec(spec: &str) -> Option<(u16, u8, u8)> {
+    match uncoil_core::features::keymap::Function::parse_spec(spec).ok()? {
+        uncoil_core::features::keymap::Function::Macro { function, data } if data.len() >= 2 => {
+            let id = u16::from_be_bytes([data[0], data[1]]);
+            let times = if function == 3 { data.get(2).copied().unwrap_or(1).max(1) } else { 1 };
+            Some((id, function, times))
+        }
+        _ => None,
+    }
+}
+
+/// Map a GPUI `Keystroke::key` token to a HID usage name recognized by `keymap.rs`.
+pub fn gpui_key_to_hid_usage(key: &str) -> Option<String> {
+    let k = key.trim().to_ascii_lowercase();
+    if k.len() == 1 {
+        let ch = k.as_bytes()[0];
+        if ch.is_ascii_alphanumeric() {
+            return Some((ch as char).to_ascii_uppercase().to_string());
+        }
+    }
+    if let Some(num) = k.strip_prefix('f')
+        && let Ok(n) = num.parse::<u8>()
+        && (1..=24).contains(&n)
+    {
+        return Some(format!("F{n}"));
+    }
+    let mapped = match k.as_str() {
+        "enter" | "return" => "ENTER",
+        "escape" | "esc" => "ESCAPE",
+        "backspace" => "BACKSPACE",
+        "tab" => "TAB",
+        "space" => "SPACE",
+        "-" | "minus" => "MINUS",
+        "=" | "equal" => "EQUAL",
+        "[" | "bracketleft" => "LEFT_BRACKET",
+        "]" | "bracketright" => "RIGHT_BRACKET",
+        "\\" | "backslash" => "BACKSLASH",
+        ";" | "semicolon" => "SEMICOLON",
+        "'" | "quote" => "APOSTROPHE",
+        "`" | "backquote" => "GRAVE",
+        "," | "comma" => "COMMA",
+        "." | "period" => "PERIOD",
+        "/" | "slash" => "SLASH",
+        "capslock" => "CAPS_LOCK",
+        "printscreen" | "prtscn" => "PRINT_SCREEN",
+        "scrolllock" => "SCROLL_LOCK",
+        "pause" => "PAUSE",
+        "insert" => "INSERT",
+        "home" => "HOME",
+        "pageup" => "PAGE_UP",
+        "delete" => "DELETE",
+        "end" => "END",
+        "pagedown" => "PAGE_DOWN",
+        "right" => "RIGHT",
+        "left" => "LEFT",
+        "down" => "DOWN",
+        "up" => "UP",
+        "numlock" => "NUM_LOCK",
+        "contextmenu" => "APPLICATION",
+        "audiovolumemute" | "volumemute" => "MUTE",
+        "audiovolumeup" | "volumeup" => "VOLUME_UP",
+        "audiovolumedown" | "volumedown" => "VOLUME_DOWN",
+        _ => return None,
+    };
+    Some(mapped.to_string())
+}
+
+/// Convert a GPUI `Keystroke` into `(ordered_mods, hid_usage)` for local shortcut capture.
+/// Returns `None` for bare modifier presses or unsupported keys.
+pub fn capture_gpui_keystroke(ks: &gpui::Keystroke) -> Option<(Vec<String>, String)> {
+    let usage = gpui_key_to_hid_usage(&ks.key)?;
+    let mut mods = Vec::new();
+    if ks.modifiers.control {
+        mods.push("lctrl");
+    }
+    if ks.modifiers.shift {
+        mods.push("lshift");
+    }
+    if ks.modifiers.alt {
+        mods.push("lalt");
+    }
+    if ks.modifiers.platform {
+        mods.push("lwin");
+    }
+    Some((order_modifiers(&mods), usage))
+}
+
 /// Picker option for Keys / Buttons view.
 #[derive(Debug, Clone)]
 pub struct ActionOption {
@@ -418,7 +661,7 @@ pub struct ActionOption {
     pub search_text: String,
 }
 
-pub fn build_action_options(features: &[Feature], is_mouse: bool) -> Vec<ActionOption> {
+pub fn build_action_options(features: &[Feature], is_mouse: bool, macros: &[MacroInfo]) -> Vec<ActionOption> {
     let mut out = Vec::new();
     let mut push = |group: &'static str, label: String, spec: String, extra: &str| {
         let search_text = format!("{} {} {} {}", group, label, spec, extra).to_ascii_lowercase();
@@ -426,6 +669,11 @@ pub fn build_action_options(features: &[Feature], is_mouse: bool) -> Vec<ActionO
     };
 
     push("Disabled", "Does nothing (disable)".into(), "off".into(), "off disable none");
+
+    for m in macros {
+        let lbl = if m.name.trim().is_empty() { format!("Macro {}", m.id) } else { m.name.clone() };
+        push("Macros", lbl, format_macro_spec(3, m.id, 1), "macro stored onboard");
+    }
 
     if is_mouse || features.contains(&Feature::Keymap) {
         for (val, label) in [
@@ -512,17 +760,8 @@ pub fn build_action_options(features: &[Feature], is_mouse: bool) -> Vec<ActionO
     ] {
         push("Media", key_title(usage), format!("key {usage}"), alias);
     }
-    for (spec, label) in [
-        ("key +lctrl", "Left Control"),
-        ("key +lshift", "Left Shift"),
-        ("key +lalt", if cfg!(target_os = "macos") { "Left Alt (Option)" } else { "Left Alt" }),
-        ("key +lwin", if cfg!(target_os = "macos") { "Left Windows (Command)" } else { "Left Windows" }),
-        ("key +rctrl", "Right Control"),
-        ("key +rshift", "Right Shift"),
-        ("key +ralt", if cfg!(target_os = "macos") { "Right Alt (Option)" } else { "Right Alt" }),
-        ("key +rwin", if cfg!(target_os = "macos") { "Right Windows (Command)" } else { "Right Windows" }),
-    ] {
-        push("Modifiers", label.into(), spec.into(), "mod modifier ctrl shift alt opt cmd win");
+    for m in modifiers_catalog() {
+        push("Modifiers", m.full_label.into(), format!("key +{}", m.spec), m.aliases);
     }
     out
 }
@@ -1050,5 +1289,34 @@ mod tests {
         let m = paint_mask(&m, ("kb".into(), "A".into()), true);
         let m = paint_mask(&m, ("kb".into(), "W".into()), false);
         assert_eq!(lights_of_mask(&m), vec![("kb".into(), "A".into())]);
+    }
+
+    #[test]
+    fn eight_modifiers_round_trip_and_capture_work() {
+        use uncoil_core::features::keymap::Function;
+        let ordered = order_modifiers(&["rwin", "lshift", "lctrl", "lshift", "ralt"]);
+        assert_eq!(ordered, vec!["lctrl", "lshift", "ralt", "rwin"]);
+
+        let standalone = format_key_spec(&["rshift".into()], None).unwrap();
+        assert_eq!(standalone, "key +rshift");
+        assert!(Function::parse_spec(&standalone).is_ok());
+
+        let chord = format_key_spec(&["rctrl".into(), "lshift".into()], Some("print_screen")).unwrap();
+        assert_eq!(chord, "key +lshift +rctrl PRINT_SCREEN");
+        assert!(Function::parse_spec(&chord).is_ok());
+        assert_eq!(format_key_spec(&[], None), None);
+
+        let parsed = parse_key_mods_and_usage(&chord).unwrap();
+        assert_eq!(parsed, (vec!["lshift".into(), "rctrl".into()], Some("PRINT_SCREEN".into())));
+
+        let ks = gpui::Keystroke::parse("ctrl-shift-c").unwrap();
+        assert_eq!(capture_gpui_keystroke(&ks), Some((vec!["lctrl".into(), "lshift".into()], "C".into())));
+        assert_eq!(gpui_key_to_hid_usage("printscreen").as_deref(), Some("PRINT_SCREEN"));
+
+        let ms = format_macro_spec(4, 250, 1);
+        assert_eq!(ms, "hold-macro 250");
+        assert_eq!(parse_macro_spec(&ms), Some((250, 4, 1)));
+        let macros = vec![MacroInfo { id: 250, name: "Copy".into(), size: 12 }];
+        assert_eq!(action_name_with_macros(&ms, "", "kb", &macros), "Plays “Copy” while held");
     }
 }

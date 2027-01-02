@@ -2,18 +2,19 @@
 //! `Home`/`End`, `Space`/`Enter` selection, named gel top tabs, neutral `changed` dots, and sub-legends.
 
 use gpui::{FontWeight, KeyDownEvent, ParentElement, Role, SharedString, Styled, div, prelude::*, px, relative};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use uncoil_core::layout::{PlacedDevice, Shape};
 
 use crate::art::catalog::legend_for;
 use crate::art::keyboards::{board_extent, is_strip_led, key_frames, keyboard_art};
-use crate::theme::{GelKind, RADIUS_LG, RADIUS_SM, SwatchTheme};
+use crate::theme::{GelKind, RADIUS_LG, RADIUS_SM, SwatchTheme, oklab_mix};
 
 #[derive(Debug, Clone)]
 pub struct CapInfo {
     pub sub: Option<String>,
     pub gel: Option<GelKind>,
     pub changed: bool,
+    pub tone: Option<f32>,
     pub fixed: bool,
     pub label: String,
 }
@@ -105,6 +106,22 @@ pub fn keyboard_diagram(
     on_select: impl Fn(String, &mut gpui::Window, &mut gpui::App) + 'static,
     on_focus_move: impl Fn(String, &mut gpui::Window, &mut gpui::App) + 'static,
 ) -> gpui::Stateful<gpui::Div> {
+    let sel_set = selected.map(|s| HashSet::from([s.to_string()]));
+    keyboard_diagram_multi(device, caps, sel_set.as_ref(), focused_key, board_w, false, theme, on_select, on_focus_move)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn keyboard_diagram_multi(
+    device: &PlacedDevice,
+    caps: &HashMap<String, CapInfo>,
+    selected_keys: Option<&HashSet<String>>,
+    focused_key: Option<&str>,
+    board_w: f32,
+    keep_sub: bool,
+    theme: &SwatchTheme,
+    on_select: impl Fn(String, &mut gpui::Window, &mut gpui::App) + 'static,
+    on_focus_move: impl Fn(String, &mut gpui::Window, &mut gpui::App) + 'static,
+) -> gpui::Stateful<gpui::Div> {
     let ext = board_extent(device, 0.35);
     let art = keyboard_art(&device.id);
     let w_units = ext.width();
@@ -120,7 +137,10 @@ pub fn keyboard_diagram(
 
     let tab_stop = focused_key
         .filter(|k| interactive_keys.iter().any(|s| s.name == *k))
-        .or_else(|| selected.filter(|k| interactive_keys.iter().any(|s| s.name == *k)))
+        .or_else(|| {
+            selected_keys
+                .and_then(|set| interactive_keys.iter().find(|s| set.contains(&s.name)).map(|s| s.name.as_str()))
+        })
         .or_else(|| interactive_keys.first().map(|s| s.name.as_str()));
 
     let cb_sel = std::rc::Rc::new(on_select);
@@ -249,9 +269,9 @@ pub fn keyboard_diagram(
         let kh = (s.h - 0.14).max(0.3) * scale;
         let kx = (s.x - ext.x0) * scale - kw * 0.5;
         let ky = (s.y - ext.y0) * scale - kh * 0.5;
-        let is_selected = selected == Some(s.name.as_str());
+        let is_selected = selected_keys.is_some_and(|set| set.contains(&s.name));
         let is_fixed = cap.is_none_or(|c| c.fixed);
-        let show_sub = board_w >= 640.0;
+        let show_sub = keep_sub || board_w >= 640.0;
 
         if is_fixed {
             root = root.child(
@@ -361,9 +381,13 @@ pub fn keyboard_diagram(
                 _ => {}
             });
 
-        // Keycap top face set back slightly above skirt
+        // Keycap top face set back slightly above skirt; apply oklab tonal shading when requested.
+        let top_bg = match cap.tone {
+            Some(t) => oklab_mix(theme.cap, theme.ink, t.clamp(0.0, 1.0) * 0.14),
+            None => theme.cap,
+        };
         cap_el = cap_el.child(
-            div().absolute().left(px(2.0)).right(px(2.0)).top(px(1.5)).bottom(px(3.5)).rounded(px(3.5)).bg(theme.cap),
+            div().absolute().left(px(2.0)).right(px(2.0)).top(px(1.5)).bottom(px(3.5)).rounded(px(3.5)).bg(top_bg),
         );
 
         if let Some(gc) = gel_col {

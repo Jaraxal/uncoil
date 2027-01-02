@@ -48,7 +48,7 @@ impl DeviceInfoViewState {
         let fw = self.details.as_ref().and_then(|d| d.firmware.as_deref()).unwrap_or("unknown");
         let link = status.map(|s| s.connection.as_str()).unwrap_or("none");
         let mut lines = vec![
-            format!("App version: {}", env!("CARGO_PKG_VERSION")),
+            format!("App version: {}", uncoil_core::build_info::full_version()),
             format!("Engine version: {}", engine_version.unwrap_or("not running")),
             format!("Device ID: {}", self.device_id),
             format!("Support: {}", self.info.as_ref().map(|i| i.support.as_str()).unwrap_or("unknown")),
