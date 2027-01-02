@@ -25,6 +25,10 @@ may change config and device-file formats; such changes are called out under **C
 
 ### Added
 
+- **All eight modifiers, search aliases, and shortcut capture on Keys/Buttons.** The picker now offers left
+  and right Control, Shift, Alt/Option, and Windows/Command (including standalone modifier mappings such as
+  binding a mouse button to Left Shift or Left Alt/Option), adds common search aliases and keyboard listbox
+  navigation, and adds an opt-in window-local "Press a shortcut" capture button.
 - **Saved looks.** Save the desk's lighting under a name on the app's new Looks page, and put it back with one
   click, from the tray menu or with `uncoil look NAME`.
   - A look can switch on by itself while a game or app is in front, and the desk goes back to what it had
