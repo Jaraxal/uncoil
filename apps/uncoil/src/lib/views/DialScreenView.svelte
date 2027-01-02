@@ -118,7 +118,7 @@
 					/>
 					<p class="note">Volume is tested. The others are sent exactly as Synapse sends them; whether the keyboard acts on them without Synapse hasn't been checked yet.</p>
 					<WriteButton label="Save to keyboard" warning="Saves the dial mode in the keyboard's memory. Choose Volume and save again to undo." disabled={!dialChoice || dialChoice === dial?.mode || dialLocked} busy={dialBusy} onconfirm={saveDial} />
-					{#if dialNote}<p class="outcome" class:bad={!dialNote.ok} role="status">{dialNote.text}</p>{/if}
+					{#if dialNote}<p class={['outcome', { bad: !dialNote.ok }]} role="status">{dialNote.text}</p>{/if}
 				</section>
 			{/if}
 			{#if hasOled}
@@ -127,7 +127,7 @@
 					<p class="note">The keyboard's small display.</p>
 					<Slider label="Brightness" min={0} max={100} bind:value={oledBright} format={(v) => `${Math.round(v)}%`} />
 					<WriteButton label="Save brightness" warning="Saves the screen brightness in the keyboard's memory. It was {oled?.brightness ?? '?'}% before." disabled={!oled || Math.round(oledBright) === oled.brightness || oledLocked} busy={oledBusy} onconfirm={saveOled} />
-					{#if oledNote}<p class="outcome" class:bad={!oledNote.ok} role="status">{oledNote.text}</p>{/if}
+					{#if oledNote}<p class={['outcome', { bad: !oledNote.ok }]} role="status">{oledNote.text}</p>{/if}
 					{#if oled}
 						<dl class="readout">
 							<div><dt>Dims after</dt><dd class="num">{oled.time_to_dim_minutes ?? '—'} min</dd></div>

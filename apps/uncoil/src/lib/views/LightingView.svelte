@@ -159,9 +159,9 @@
 				<span class="dot" style:background={swatchFor(baseOf(config))}></span>Whole desk
 			</button>
 			{#each chips as c (c.key)}
-				{@const own = c.ids.some((id) => effectOn(config, id) !== baseOf(config))}
+				{const own = $derived(c.ids.some((id) => effectOn(config, id) !== baseOf(config)))}
 				<button type="button" class="chip" aria-pressed={chipOn(c.ids)} onclick={(e) => toggle(c.ids, e.ctrlKey || e.shiftKey || e.metaKey)} title={own ? `${c.label} has its own effect` : `${c.label} follows the desk`}>
-					<span class="dot" class:follows={!own} style:background={swatchFor(effectOn(config, c.ids[0]))}></span>{c.label}
+					<span class={['dot', { follows: !own }]} style:background={swatchFor(effectOn(config, c.ids[0]))}></span>{c.label}
 				</button>
 			{/each}
 			{#if preview.state.desk.length > 0}
@@ -177,7 +177,7 @@
 		<h2 id="effect-title" class="section-title">Effect</h2>
 		<div class="cards" role="radiogroup" aria-labelledby="effect-title">
 			{#each EFFECTS as e (e.kind)}
-				{@const shown = current?.kind === e.kind ? current : (remembered.get(e.kind) ?? e.make())}
+				{const shown = $derived(current?.kind === e.kind ? current : (remembered.get(e.kind) ?? e.make()))}
 				<button type="button" class="card" role="radio" aria-checked={current?.kind === e.kind} title={e.note} onclick={() => setKind(e.kind)}>
 					<span class="swatch"><EffectSwatch effect={shown} /></span>
 					<span class="name">{e.label}</span>

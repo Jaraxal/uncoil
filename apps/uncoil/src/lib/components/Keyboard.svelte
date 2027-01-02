@@ -111,18 +111,18 @@
 	});
 </script>
 
-<div class="board" class:lit={!!colors} style:aspect-ratio="{W} / {H}">
+<div class={['board', { lit: !!colors }]} style:aspect-ratio="{W} / {H}">
 	{#each lit.bars as b, n (n)}
-		<span class="bar" class:vertical={b.vertical} style={b.style} aria-hidden="true">
+		<span class={['bar', { vertical: b.vertical }]} style={b.style} aria-hidden="true">
 			{#each b.leds as { i } (i)}<span style:--c={colors?.[i]}></span>{/each}
 		</span>
 	{/each}
 	{#if art?.rest}
-		{@const [l, t, r, b] = art.rest}
+		{const [l, t, r, b] = $derived(art.rest)}
 		<span class="rest" style={at(l, t + 0.08, r - l, b - t - 0.08)} aria-hidden="true"></span>
 	{/if}
 	{#if art?.sideDial}
-		{@const [t, b] = art.sideDial}
+		{const [t, b] = $derived(art.sideDial)}
 		<span class="side-dial" style={at(art.case[2] - 0.3, t, 0.48, b - t)} aria-hidden="true"></span>
 	{/if}
 	{#each art?.sideButtons ?? [] as [t, b] (t)}
@@ -130,7 +130,7 @@
 	{/each}
 	<span class="case" style={shell} aria-hidden="true"></span>
 	{#if art?.lip !== undefined}
-		{@const [l, , r, b] = art.case}
+		{const [l, , r, b] = $derived(art.case)}
 		<span class="lip" style={at(l, art.lip, r - l, b - art.lip)} aria-hidden="true"><span class="mark">uncoil</span></span>
 	{/if}
 	{#each frames as rects, n (n)}
@@ -139,21 +139,20 @@
 		{/each}
 	{/each}
 	{#if art?.oled}
-		{@const [x, y, w, h] = art.oled}
+		{const [x, y, w, h] = $derived(art.oled)}
 		<span class="oled" style={at(x, y, w, h)} aria-hidden="true"></span>
 	{/if}
 	{#each lit.points as { s, i } (s.name)}
 		<span class="led" style={pos(s.x, s.y, 0.22, 0.22)} style:--c={colors?.[i]}></span>
 	{/each}
 	{#each keys as { s, i } (s.name)}
-		{@const cap = caps?.get(s.name)}
-		{@const legend = legendFor(s.name)}
+		{const cap = $derived(caps?.get(s.name))}
+		{const legend = $derived(legendFor(s.name))}
 		{#if interactive && cap && !cap.fixed}
 			<button
 				type="button"
-				class="key"
+				class={['key', { sel: isSelected(s.name) }]}
 				style:--gel={cap.gel ? `var(--color-gel-${cap.gel})` : undefined}
-				class:sel={isSelected(s.name)}
 				style={pos(s.x, s.y, s.w - 0.14, s.h - 0.14)}
 				aria-pressed={isSelected(s.name)}
 				aria-label={cap.label ?? s.name}
@@ -164,7 +163,7 @@
 				{#if cap.sub}<span class="sub">{cap.sub}</span>{/if}
 			</button>
 		{:else}
-			<span class="key" class:fixed={interactive} style={pos(s.x, s.y, s.w - 0.14, s.h - 0.14)} style:--c={colors?.[i]} aria-hidden="true">
+			<span class={['key', { fixed: interactive }]} style={pos(s.x, s.y, s.w - 0.14, s.h - 0.14)} style:--c={colors?.[i]} aria-hidden="true">
 				{#if !colors}<span class="legend">{legend}</span>{/if}
 			</span>
 		{/if}

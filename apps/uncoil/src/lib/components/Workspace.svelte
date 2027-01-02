@@ -16,7 +16,7 @@
 	let { title, subtitle, tools, children, panel, panelLabel = 'Details', badge = null }: Props = $props();
 </script>
 
-<div class="ws" class:has-panel={!!panel}>
+<div class={['ws', { 'has-panel': !!panel }]}>
 	<section class="stage">
 		<header class="head">
 			<div class="titles">

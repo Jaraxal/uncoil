@@ -100,7 +100,7 @@
 		<div class="under" role="group" aria-label="Buttons underneath">
 			<span class="u-label">Underneath</span>
 			{#each under as name (name)}
-				<button type="button" class="u" class:sel={r(name)!.selected} aria-pressed={r(name)!.selected} onclick={() => onselect(name)} style:--gel={gelColor(name)}>
+				<button type="button" class={['u', { sel: r(name)!.selected }]} aria-pressed={r(name)!.selected} onclick={() => onselect(name)} style:--gel={gelColor(name)}>
 					{#if r(name)!.gel}<span class="tab"></span>{/if}
 					{name === 'DPI_BUTTON' ? 'DPI' : 'Profile'}
 				</button>

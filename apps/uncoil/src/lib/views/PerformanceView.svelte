@@ -271,7 +271,7 @@
 							<Segmented label="Polling rate" options={pollOptions} value={String(poll)} onchange={(v) => (poll = Number(v))} />
 						</fieldset>
 						<WriteButton label="Save to mouse" warning="The polling rate is saved in the mouse's own memory. Pick another rate and save again to change it back." disabled={!pollDirty || pollLocked} busy={pollBusy} onconfirm={savePoll} />
-						{#if pollOutcome}<p class="outcome" class:bad={!pollOutcome.ok} role="status" in:fade={{ duration: ms(160) }}>{pollOutcome.text}</p>{/if}
+						{#if pollOutcome}<p class={['outcome', { bad: !pollOutcome.ok }]} role="status" in:fade={{ duration: ms(160) }}>{pollOutcome.text}</p>{/if}
 					</section>
 				{/if}
 
@@ -282,19 +282,19 @@
 						<fieldset disabled={dpiLocked}>
 							<Toggle label="Same DPI for X and Y" bind:checked={() => linked, setLinked} />
 							<div class="rows" role="radiogroup" aria-label="Active stage">
-								<div class="row head" class:split={!linked} aria-hidden="true">
+								<div class={['row head', { split: !linked }]} aria-hidden="true">
 									<span></span><span>{linked ? 'DPI' : 'X'}</span>{#if !linked}<span>Y</span>{/if}<span></span>
 								</div>
 								{#each stages as s, i (i)}
-									<div class="row" class:split={!linked}>
+									<div class={['row', { split: !linked }]}>
 										<button type="button" class="stage" role="radio" aria-checked={active === i + 1} onclick={() => (active = i + 1)}>
 											<span class="dot" aria-hidden="true"></span>Stage {i + 1}
 										</button>
 										{#if linked}
-											<input class="input num" class:bad={!valid(s.x)} type="number" aria-label="Stage {i + 1} DPI" {min} {max} step="50" value={Number.isFinite(s.x) ? s.x : ''} oninput={(e) => setStage(i, 'both', e.currentTarget.value)} />
+											<input class={['input num', { bad: !valid(s.x) }]} type="number" aria-label="Stage {i + 1} DPI" {min} {max} step="50" value={Number.isFinite(s.x) ? s.x : ''} oninput={(e) => setStage(i, 'both', e.currentTarget.value)} />
 										{:else}
-											<input class="input num" class:bad={!valid(s.x)} type="number" aria-label="Stage {i + 1} DPI X" {min} {max} step="50" value={Number.isFinite(s.x) ? s.x : ''} oninput={(e) => setStage(i, 'x', e.currentTarget.value)} />
-											<input class="input num" class:bad={!valid(s.y)} type="number" aria-label="Stage {i + 1} DPI Y" {min} {max} step="50" value={Number.isFinite(s.y) ? s.y : ''} oninput={(e) => setStage(i, 'y', e.currentTarget.value)} />
+											<input class={['input num', { bad: !valid(s.x) }]} type="number" aria-label="Stage {i + 1} DPI X" {min} {max} step="50" value={Number.isFinite(s.x) ? s.x : ''} oninput={(e) => setStage(i, 'x', e.currentTarget.value)} />
+											<input class={['input num', { bad: !valid(s.y) }]} type="number" aria-label="Stage {i + 1} DPI Y" {min} {max} step="50" value={Number.isFinite(s.y) ? s.y : ''} oninput={(e) => setStage(i, 'y', e.currentTarget.value)} />
 										{/if}
 										<button type="button" class="remove" aria-label="Remove stage {i + 1}" title="Remove stage" disabled={stages.length <= 1} onclick={() => removeStage(i)}><X size={15} /></button>
 									</div>
@@ -312,7 +312,7 @@
 							busy={stagesBusy}
 							onconfirm={saveStages}
 						/>
-						{#if stagesOutcome}<p class="outcome" class:bad={!stagesOutcome.ok} role="status" in:fade={{ duration: ms(160) }}>{stagesOutcome.text}</p>{/if}
+						{#if stagesOutcome}<p class={['outcome', { bad: !stagesOutcome.ok }]} role="status" in:fade={{ duration: ms(160) }}>{stagesOutcome.text}</p>{/if}
 					</section>
 				{/if}
 
@@ -338,7 +338,7 @@
 							busy={scrollBusy}
 							onconfirm={saveScroll}
 						/>
-						{#if scrollOutcome}<p class="outcome" class:bad={!scrollOutcome.ok} role="status" in:fade={{ duration: ms(160) }}>{scrollOutcome.text}</p>{/if}
+						{#if scrollOutcome}<p class={['outcome', { bad: !scrollOutcome.ok }]} role="status" in:fade={{ duration: ms(160) }}>{scrollOutcome.text}</p>{/if}
 					</section>
 				{/if}
 			</div>

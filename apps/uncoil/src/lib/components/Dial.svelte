@@ -76,7 +76,7 @@
 	}
 </script>
 
-<div class="dial" class:disabled>
+<div class={['dial', { disabled }]}>
 	<div class="head">
 		<span class="label" id="{id}-label">{label}</span>
 		<output class="num">{value}°</output>
@@ -95,7 +95,7 @@
 		aria-valuetext="{value} degrees, {describe(value)}"
 		aria-disabled={disabled}
 		aria-describedby="{id}-help"
-		class:dragging
+		class={{ dragging }}
 		{onpointerdown}
 		{onpointermove}
 		{onpointerup}

@@ -82,7 +82,7 @@
 				<!-- a real button in the first cell, stretched over the row, so the row keeps its table role -->
 				<div class="tr link" role="row">
 					<span role="cell"><button type="button" class="open" onclick={() => onopen(r.id)}><b>{r.name}</b></button><small>{r.kind}{#if r.experimental}<span class="exp" title={EXPERIMENTAL_TEXT}>{EXPERIMENTAL}</span>{/if}</small></span>
-					<span role="cell" class="status"><span class="dot" class:on={r.live} class:warn={r.errors > 0}></span>{!app.status ? 'Unknown' : !r.live ? 'Not connected' : r.errors ? `${r.errors} error${r.errors === 1 ? '' : 's'}` : 'Connected'}</span>
+					<span role="cell" class="status"><span class={['dot', { on: r.live, warn: r.errors > 0 }]}></span>{!app.status ? 'Unknown' : !r.live ? 'Not connected' : r.errors ? `${r.errors} error${r.errors === 1 ? '' : 's'}` : 'Connected'}</span>
 					<span role="cell">{r.link}</span>
 					<span role="cell" class="r num">{r.leds ?? 'None'}</span>
 					<span class="go" aria-hidden="true"><ChevronRight size={16} /></span>
@@ -105,7 +105,7 @@
 	{#if orgb && orgb.state !== 'off'}
 		<section class="orgb" aria-labelledby="orgb-title">
 			<h2 id="orgb-title" class="section-title">Through OpenRGB</h2>
-			<p class="sub" class:bad={orgb.state === 'error'}>{orgbText}</p>
+			<p class={['sub', { bad: orgb.state === 'error' }]}>{orgbText}</p>
 			{#if orgbRows.length}
 				<div class="table" role="table" aria-label="Devices through OpenRGB">
 					<div class="tr th orgb-row" role="row">
@@ -114,7 +114,7 @@
 					{#each orgbRows as r (r.id)}
 						<div class="tr orgb-row" role="row">
 							<span role="cell"><b>{r.name}</b><small>PC lighting</small></span>
-							<span role="cell" class="status"><span class="dot" class:on={orgb.state === 'connected'}></span>{orgb.state === 'connected' ? 'Connected' : 'Not connected'}</span>
+							<span role="cell" class="status"><span class={['dot', { on: orgb.state === 'connected' }]}></span>{orgb.state === 'connected' ? 'Connected' : 'Not connected'}</span>
 							<span role="cell">{r.onDesk ? 'On the desk' : 'Listed here only'}</span>
 							<span role="cell" class="r num">{r.leds}</span>
 						</div>

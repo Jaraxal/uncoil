@@ -73,7 +73,7 @@
 		<section class="card" aria-labelledby="conn-title">
 			<h2 id="conn-title" class="section-title">Device</h2>
 			<dl>
-				<div><dt>Status</dt><dd><span class="dot" class:on={!!s} class:warn={!!s?.errors}></span>{statusText}</dd></div>
+				<div><dt>Status</dt><dd><span class={['dot', { on: !!s, warn: !!s?.errors }]}></span>{statusText}</dd></div>
 				<div><dt>Link</dt><dd>{s?.connection ? s.connection[0].toUpperCase() + s.connection.slice(1) : '—'}</dd></div>
 				<div><dt>USB product id</dt><dd class="num">{pid !== null ? productId(pid) : '—'}</dd></div>
 				{#if details?.firmware}<div><dt>Firmware</dt><dd class="num">{details.firmware}</dd></div>{/if}
@@ -119,7 +119,7 @@
 					<ul class="checks">
 						{#each shown as c (c.feature)}
 							<li>
-								<span class="dot" class:on={c.state === 'passed'} class:warn={c.state === 'failed'} class:hollow={c.state === 'untested'} aria-hidden="true"></span>
+								<span class={['dot', { on: c.state === 'passed', warn: c.state === 'failed', hollow: c.state === 'untested' }]} aria-hidden="true"></span>
 								<span class="cname">{FEATURE_NAMES[c.feature] ?? c.feature}</span>
 								<span class="reads">Reads {checkReads(c.feature, device.kind)}</span>
 								<span class="cstate">{STATE_NAMES[c.state]}</span>

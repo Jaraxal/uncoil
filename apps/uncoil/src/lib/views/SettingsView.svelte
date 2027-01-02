@@ -66,7 +66,7 @@
 				</p>
 			{:else if mode === 'live'}
 				<p class="hint">OpenRGB runs in the background and uncoil sends it the desk effect, so the rest of your PC lights up with your Razer devices. Brightness and the display settings above apply to it too.</p>
-				<p class="status" role="status"><span class="dot" class:on={live?.state === 'connected'} class:warn={live?.state === 'error'} aria-hidden="true"></span>{liveText}</p>
+				<p class="status" role="status"><span class={['dot', { on: live?.state === 'connected', warn: live?.state === 'error' }]} aria-hidden="true"></span>{liveText}</p>
 			{/if}
 			{#if mode !== 'off'}
 				<p class="hint">

@@ -79,7 +79,7 @@
 						<div class="colors">
 							<label class="swatch"><span class="label">Colour</span><input type="color" bind:value={color} /></label>
 							{#if name === 'breathing' || name === 'starlight'}
-								<label class="swatch" class:off={!two}>
+								<label class={['swatch', { off: !two }]}>
 									<span class="label"><input type="checkbox" bind:checked={two} /> Second colour</span>
 									<input type="color" bind:value={color2} disabled={!two} />
 								</label>
@@ -97,7 +97,7 @@
 							<button type="button" class="btn-quiet" disabled={busy} onclick={() => run(true)}>Back to uncoil's effect</button>
 						{/if}
 					</div>
-					{#if note}<p class="outcome" class:bad={!note.ok} role="status">{note.text}</p>{/if}
+					{#if note}<p class={['outcome', { bad: !note.ok }]} role="status">{note.text}</p>{/if}
 				</div>
 			</div>
 		</div>

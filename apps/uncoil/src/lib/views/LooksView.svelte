@@ -103,13 +103,13 @@
 			<button type="button" class="btn-quiet" onclick={() => undo(config)}><Undo2 size={14} />Undo</button>
 		</div>
 	{/if}
-	{#if result}<p class="outcome" class:bad={!result.ok} role={result.ok ? 'status' : 'alert'}>{result.text}</p>{/if}
+	{#if result}<p class={['outcome', { bad: !result.ok }]} role={result.ok ? 'status' : 'alert'}>{result.text}</p>{/if}
 
 	{#if looks.length}
 		<ul class="cards">
 			{#each looks as l (l.name)}
-				{@const on = shows(config, l)}
-				<li class="card" class:on>
+				{const on = $derived(shows(config, l))}
+				<li class={['card', { on }]}>
 					<button type="button" class="use" aria-pressed={on} onclick={() => { result = null; applyLook(config, l); }}>
 						<span class="swatch"><LookSwatch look={l} {desk} /></span>
 						<span class="name">{#if on}<Check size={14} strokeWidth={2.25} aria-hidden="true" />{/if}<span>{l.name}</span></span>

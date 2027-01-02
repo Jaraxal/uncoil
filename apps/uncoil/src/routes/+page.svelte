@@ -243,17 +243,17 @@
 				<LayoutGrid size={16} strokeWidth={1.75} />Desk
 			</button>
 			{#each tabs as d (d.id)}
-				{@const Icon = kindIcon[d.kind]}
-				{@const exp = d.info?.support === 'experimental'}
+				{const Icon = $derived(kindIcon[d.kind])}
+				{const exp = $derived(d.info?.support === 'experimental')}
 				<button type="button" class="tab" aria-current={tab === d.id ? 'page' : undefined} title={exp ? `${d.name}. ${EXPERIMENTAL}: ${EXPERIMENTAL_TEXT}` : d.name} onclick={() => openTab(d.id)}>
 					<Icon size={16} strokeWidth={1.75} /><span class="tab-name">{shortName(d.name)}</span>
-					<span class="dot" class:on={live(d.id)} class:unknown={!app.status} aria-label={!app.status ? 'Engine not running' : live(d.id) ? 'Connected' : 'Not connected'}></span>
+					<span class={['dot', { on: live(d.id), unknown: !app.status }]} aria-label={!app.status ? 'Engine not running' : live(d.id) ? 'Connected' : 'Not connected'}></span>
 				</button>
 			{/each}
 		</nav>
 		<div class="right">
 			<span class="engine" title={engineTitle} aria-live="polite"
-				><span class="dot" class:on={engine.state === 'running'} class:warn={engine.state === 'stopped'}></span><span class="long">{engine.text}</span><span class="short"
+				><span class={['dot', { on: engine.state === 'running', warn: engine.state === 'stopped' }]}></span><span class="long">{engine.text}</span><span class="short"
 					>{engine.state === 'running' ? 'Running' : engine.state === 'stopped' ? 'Engine off' : '…'}</span
 				></span
 			>
@@ -277,7 +277,7 @@
 	<nav class="rail" aria-label="{railTitle} features">
 		<p class="rail-title">{railTitle}</p>
 		{#each features as f (f.id)}
-			{@const Icon = f.icon}
+			{const Icon = $derived(f.icon)}
 			<button type="button" aria-current={feature === f.id ? 'page' : undefined} onclick={() => (feature = f.id)}>
 				<Icon size={16} strokeWidth={1.75} />{f.label}
 			</button>

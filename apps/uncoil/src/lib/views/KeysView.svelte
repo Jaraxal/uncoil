@@ -491,7 +491,7 @@
 						<p class="note">No drawing of this keyboard yet. Pick a key from the list.</p>
 						<div class="buttons keylist" role="listbox" aria-label="Keys">
 							{#each rows as k (k.key)}
-								{@const gel = gelOf(k)}
+								{const gel = $derived(gelOf(k))}
 								<button type="button" role="option" aria-selected={k.key === selectedId} onclick={() => (selectedId = k.key)}>
 									<span class="bname">{keyName(k)}</span>
 									<span class="bdesc">{action(k)}</span>
@@ -512,7 +512,7 @@
 				{/if}
 				<div class="buttons" role="listbox" aria-label="Mouse buttons">
 					{#each rows as k (k.key)}
-						{@const gel = gelOf(k)}
+						{const gel = $derived(gelOf(k))}
 						<button type="button" role="option" aria-selected={k.key === selectedId} onclick={() => (selectedId = k.key)}>
 							<span class="bname">{keyTitle(k.name)}</span>
 							<span class="bdesc">{action(k)}</span>
@@ -532,7 +532,7 @@
 			{#if changes.length}
 				<div class="rows">
 					{#each changes as k (k.key)}
-						{@const gel = gelOf(k)!}
+						{const gel = $derived(gelOf(k)!)}
 						<button type="button" class="row" aria-pressed={k.key === selectedId} onclick={() => (selectedId = k.key)}>
 							<span class="mk">{keyName(k)}</span>
 							<span class="what">{action(k)}</span>
@@ -593,7 +593,7 @@
 							{#each filtered as [group, opts] (group)}
 								<p class="group">{group}</p>
 								{#each opts as o (o.spec)}
-									{@const idx = flatIndexBySpec.get(o.spec) ?? -1}
+									{const idx = $derived(flatIndexBySpec.get(o.spec) ?? -1)}
 									<button
 										id="{pickerId}-opt-{idx}"
 										bind:this={optionEls[idx]}
@@ -632,7 +632,7 @@
 								</div>
 							</div>
 						{:else if draft.type === 'macro'}
-							{@const m = draft}
+							{const m = $derived(draft)}
 							<div class="mods-wrap">
 								<p class="label">Play it</p>
 								<Segmented label="Play it" options={MACRO_MODES.map((o) => ({ ...o, value: String(o.value) }))} value={String(m.mode)} onchange={(mode) => (draft = { ...m, mode: Number(mode) })} />
@@ -657,7 +657,7 @@
 							<WriteButton quiet label="Restore original" warning="Puts back what this {unit[0]} did before uncoil changed it (or the factory setting)." disabled={isLocked} {busy} onconfirm={() => write('keymap.reset')} />
 						</div>
 						{#if outcome}
-							<p class="outcome" class:bad={!outcome.ok} role="status" in:fade={{ duration: ms(160) }}>{outcome.text}</p>
+							<p class={['outcome', { bad: !outcome.ok }]} role="status" in:fade={{ duration: ms(160) }}>{outcome.text}</p>
 						{/if}
 					</div>
 				{/key}

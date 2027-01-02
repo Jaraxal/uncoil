@@ -32,19 +32,19 @@
 
 <div class="settings">
 	{#if effect.kind === 'wave'}
-		{@const e = effect}
+		{const e = $derived(effect)}
 		<Dial label="Direction" bind:value={e.angle_deg} />
 		<Slider label="Speed" min={0} max={100} step={0.5} bind:value={() => toPos(e.period_s), (v) => (e.period_s = toPeriod(v))} format={(v) => `${fmtPeriod(toPeriod(v))} per cycle`} ends={['Slower', 'Faster']} />
 		<Slider label="Band width" min={6} max={60} bind:value={e.wavelength} format={(v) => `${v} keys`} ends={['Tight', 'Broad']} />
 		<Toggle label="Reverse direction" bind:checked={e.reverse} />
 	{:else if effect.kind === 'spectrum'}
-		{@const e = effect}
+		{const e = $derived(effect)}
 		<Slider label="Speed" min={0} max={100} step={0.5} bind:value={() => toPos(e.period_s), (v) => (e.period_s = toPeriod(v))} format={(v) => `${fmtPeriod(toPeriod(v))} per cycle`} ends={['Slower', 'Faster']} />
 	{:else if effect.kind === 'static'}
-		{@const e = effect}
+		{const e = $derived(effect)}
 		<GelPicker label="Colour" value={e.color} onchange={(c) => c && (e.color = c)} />
 	{:else if effect.kind === 'breathing'}
-		{@const e = effect}
+		{const e = $derived(effect)}
 		<Segmented
 			label="Colours"
 			options={[
@@ -63,7 +63,7 @@
 		{/if}
 		<Slider label="Speed" min={0} max={100} step={0.5} bind:value={() => toPos(e.period_s), (v) => (e.period_s = toPeriod(v))} format={(v) => `${fmtPeriod(toPeriod(v))} per breath`} ends={['Slower', 'Faster']} />
 	{:else if effect.kind === 'starlight'}
-		{@const e = effect}
+		{const e = $derived(effect)}
 		<Segmented
 			label="Colours"
 			options={[
@@ -79,15 +79,15 @@
 		<Slider label="How many" min={2} max={60} bind:value={() => Math.round(e.density * 100), (v) => (e.density = v / 100)} format={pct} ends={['Sparse', 'Busy']} />
 		<Slider label="Twinkle length" min={0.3} max={5} step={0.1} bind:value={e.twinkle_s} format={secs} ends={['Quick', 'Slow']} />
 	{:else if effect.kind === 'fire'}
-		{@const e = effect}
+		{const e = $derived(effect)}
 		<Slider label="Flame height" min={10} max={100} bind:value={() => Math.round(e.height * 100), (v) => (e.height = v / 100)} format={pct} ends={['Low', 'Tall']} />
 		<Slider label="Speed" min={25} max={300} bind:value={() => Math.round(e.speed * 100), (v) => (e.speed = v / 100)} format={(v) => `${(v / 100).toFixed(2)}×`} ends={['Calm', 'Wild']} />
 	{:else if effect.kind === 'wheel'}
-		{@const e = effect}
+		{const e = $derived(effect)}
 		<Slider label="Speed" min={0} max={100} step={0.5} bind:value={() => toPos(e.period_s), (v) => (e.period_s = toPeriod(v))} format={(v) => `${fmtPeriod(toPeriod(v))} per turn`} ends={['Slower', 'Faster']} />
 		<Toggle label="Turn the other way" bind:checked={e.reverse} />
 	{:else if effect.kind === 'reactive'}
-		{@const e = effect}
+		{const e = $derived(effect)}
 		<GelPicker label="Colour" rainbow value={e.color} onchange={(c) => (e.color = c)} />
 		<Slider label="Fade" min={0.2} max={4} step={0.1} bind:value={e.fade_s} format={secs} ends={['Quick', 'Slow']} />
 		<p class="note">Lights the keys you press. While this effect is on, the engine listens for key presses and keeps only where on the keyboard each one was, never what you typed.</p>
@@ -95,7 +95,7 @@
 			<p class="note">On macOS, allow <b>Input Monitoring</b> for <code>uncoild</code> in System Settings → Privacy &amp; Security, then restart the engine.</p>
 		{/if}
 	{:else if effect.kind === 'ripple'}
-		{@const e = effect}
+		{const e = $derived(effect)}
 		<GelPicker label="Colour" rainbow value={e.color} onchange={(c) => (e.color = c)} />
 		<Slider label="Speed" min={4} max={40} bind:value={e.speed} format={(v) => `${Math.round(v)} keys/s`} ends={['Slow', 'Fast']} />
 		<Slider label="Ring width" min={0.5} max={6} step={0.5} bind:value={e.width} format={(v) => `${v} keys`} ends={['Thin', 'Wide']} />
@@ -105,7 +105,7 @@
 			<p class="note">On macOS, allow <b>Input Monitoring</b> for <code>uncoild</code> in System Settings → Privacy &amp; Security, then restart the engine.</p>
 		{/if}
 	{:else if effect.kind === 'audio_meter'}
-		{@const e = effect}
+		{const e = $derived(effect)}
 		<Segmented
 			label="Direction"
 			options={[
