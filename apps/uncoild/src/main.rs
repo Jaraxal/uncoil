@@ -776,9 +776,12 @@ fn log_lost(dev: &LiveDevice, error: &anyhow::Error) {
 
 /// Show a firmware effect for this session (not saved to the device).
 fn apply_hw(dev: &mut LiveDevice, e: &HwEffect) -> Result<()> {
-    let led = dev.def.hw_effects.as_ref().map_or(0, |h| h.led);
-    let r = e.report(dev.tid(), Storage::Session, led)?;
-    uncoil_core::proto::query_ok(dev, &r)?;
+    let def = dev.def.clone();
+    let leds = def.hw_effects.as_ref().map_or(&[0u8][..], |h| h.target_leds());
+    for &led in leds {
+        let r = e.report(dev.tid(), Storage::Session, led)?;
+        uncoil_core::proto::query_ok(dev, &r)?;
+    }
     Ok(())
 }
 

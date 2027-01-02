@@ -110,6 +110,11 @@ may change config and device-file formats; such changes are called out under **C
 
 ### Fixed
 
+- **Firmware effects on multi-zone mice like the Razer Naga V3 Pro.** Device definitions now support
+  `leds = [...]` in `[hw_effects]` so `0F/02` firmware effects are sent to every lighting region instead of
+  only a single LED id. The Naga V3 Pro (firmware 1.01) answers ok to `0F/02` on whole-device LED `0x00`
+  without changing any zone, so it now targets LEDs `0x01`, `0x04`, and `0x05` (scroll wheel, logo, and
+  numpad) for both session effects and onboard writes (with partial-failure journaling).
 - **Device recovery.** Preparing one device no longer blocks the daemon loop. The daemon backs off
   when a device fails to open and retries transient HID timeouts. A wake clears open backoff and
   devices already connected retry preparation every second. Wireless lighting follows the receiver's

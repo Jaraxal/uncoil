@@ -234,6 +234,11 @@ gated in `devices/experimental/`):
 | Huntsman V3 Pro Low-profile TKL 8KHz | `0x02E6` (wired) | interface 3, usage `0x0C`/`0x01`, txn `0x1F` (frame/effect `0x3F`, device `0xFF`) | firmware 1.01; `0F/80` reports region `led = 5` as 6×18; live lighting, 4/4 read-only checks, and actuation point (`02/99`, `02/19`, 6 profiles) passed; physical 6×18 LED column alignment verified via live per-column colour probes (2027-01-01: main keys start at col 0, blanks at (0,10)/(0,15)/(1,13)/(2,14)/(3,12)/(4,1)/(4,12)/(5,13), both small media buttons share (0,16)); other onboard writes unconfirmed |
 | Naga V3 Pro | `0x00E7` (wired), `0x00E8` (dongle) | both interface 3, usage `0x01`/`0x03`, txn `0x1F` (dongle `reply_wait_us = 99900`) | 1×3 lighting (Logo, Scroll Wheel, Numpad); HyperScroll Gen-2 `02/30`/`02/B0` with mode `2` = precision tactile; live lighting and 8/8 read-only checks passed on both endpoints |
 
+On 2026-12-31, live read-only probing (`0F/80`) on the Naga V3 Pro dongle (`0x00E8`, firmware 1.01) showed
+three 1×1 regions (`4` logo, `1` scroll wheel, `5` numpad / backlight), matching OpenRazer PR #2945's
+per-zone effects. Sending `0F/02` to whole-device LED `0x00` returns `Status::Ok` without changing any zone,
+so device files can specify `leds = [0x01, 0x04, 0x05]` in `[hw_effects]` to send `0F/02` to every region.
+
 ## Input reports (keyboard, vendor collection)
 
 | report | meaning |
